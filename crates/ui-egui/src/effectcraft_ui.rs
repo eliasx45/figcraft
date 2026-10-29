@@ -364,6 +364,10 @@ pub struct Link {
     shown: HashMap<NodeId, f64>,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     out: Option<crate::audio_ui::out::Output>,
+    /// The sound piece decoded for `out` (its key, the device rate, interleaved stereo), so a seek
+    /// or a loop round only moves where `out` reads.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pcm: Option<(SoundKey, u32, std::sync::Arc<Vec<f32>>)>,
     /// The transport generation, card and sound piece the output was started for.
     out_for: Option<(u64, NodeId, SoundKey)>,
     last_time: f64,
@@ -1377,14 +1381,36 @@ impl FigApp {
             return;
         };
         let sound = sound.clone();
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let key = want.2.clone();
         self.effectcraft.out_for = Some(want);
+        // The open stream and the decoded piece are kept: reopening the device and decoding 60 s
+        // on every seek or loop round froze Ghostex for minutes (29 Oct), as each slow frame moved
+        // the playhead far enough to seek again.
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
-            self.effectcraft.out = None;
-            match crate::audio_ui::out::Output::start(&sound, (time - w.0).max(0.0), w.1 - w.0) {
-                Ok(o) => self.effectcraft.out = Some(o),
-                Err(e) => log::warn!("EffectCraft card sound: {e}"),
+            use std::sync::atomic::AtomicU32;
+            if self.effectcraft.out.is_none() {
+                match crate::audio_ui::out::Output::open(std::sync::Arc::new(AtomicU32::new(1.0_f32.to_bits()))) {
+                    Ok(o) => self.effectcraft.out = Some(o),
+                    Err(e) => {
+                        log::warn!("EffectCraft card sound: {e}");
+                        return;
+                    }
+                }
             }
+            let Some(out) = self.effectcraft.out.as_ref() else { return };
+            let rate = out.rate();
+            let pcm = match &self.effectcraft.pcm {
+                Some((k, r, pcm)) if *k == key && *r == rate => pcm.clone(),
+                _ => {
+                    let pcm = std::sync::Arc::new(sound.stereo(0.0, w.1 - w.0, rate));
+                    self.effectcraft.pcm = Some((key, rate, pcm.clone()));
+                    pcm
+                }
+            };
+            let at = ((time - w.0).max(0.0) * f64::from(rate)).round() as usize;
+            out.play(pcm, at);
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let _ = sound;

@@ -295,13 +295,20 @@ fn seek_to(app: &mut FigApp, id: NodeId, pos: Pos2) {
 /// decoded and resampled to the device rate up front, played from a shared buffer.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) mod out {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex};
 
     pub struct Output {
         _stream: cpal::Stream,
+        feed: Arc<Mutex<Feed>>,
+        rate: u32,
+    }
+
+    /// What the stream plays: interleaved stereo at the device rate, from frame `at`.
+    struct Feed {
+        pcm: Arc<Vec<f32>>,
+        at: usize,
     }
 
     impl Output {
@@ -312,42 +319,64 @@ pub(crate) mod out {
         /// As [`Output::start`], every sample scaled by `gain` (an `f32`'s bits, read on each
         /// buffer, so a volume slider changes the sound as it plays).
         pub fn start_with_gain(sound: &figcraft_audio::Sound, from: f64, until: f64, gain: Arc<AtomicU32>) -> Result<Output, String> {
+            let out = Self::open(gain)?;
+            out.play(Arc::new(sound.stereo(from, until, out.rate)), 0);
+            Ok(out)
+        }
+
+        /// The default output device, playing silence until [`Output::play`] gives it sound.
+        pub fn open(gain: Arc<AtomicU32>) -> Result<Output, String> {
             let host = cpal::default_host();
             let device = host.default_output_device().ok_or("no sound output device")?;
             let cfg = device.default_output_config().map_err(|e| format!("sound output: {e}"))?;
             let rate = cfg.sample_rate().0;
             let channels = usize::from(cfg.channels().max(1));
-            let pcm: Arc<Vec<f32>> = Arc::new(sound.stereo(from, until, rate));
+            let feed = Arc::new(Mutex::new(Feed { pcm: Arc::new(Vec::new()), at: 0 }));
             let config = cfg.config();
             let stream = match cfg.sample_format() {
-                cpal::SampleFormat::F32 => build::<f32>(&device, &config, pcm, channels, gain),
-                cpal::SampleFormat::I16 => build::<i16>(&device, &config, pcm, channels, gain),
-                cpal::SampleFormat::U16 => build::<u16>(&device, &config, pcm, channels, gain),
-                cpal::SampleFormat::I32 => build::<i32>(&device, &config, pcm, channels, gain),
+                cpal::SampleFormat::F32 => build::<f32>(&device, &config, feed.clone(), channels, gain),
+                cpal::SampleFormat::I16 => build::<i16>(&device, &config, feed.clone(), channels, gain),
+                cpal::SampleFormat::U16 => build::<u16>(&device, &config, feed.clone(), channels, gain),
+                cpal::SampleFormat::I32 => build::<i32>(&device, &config, feed.clone(), channels, gain),
                 f => return Err(format!("sound output: unsupported sample format {f}")),
             }?;
             stream.play().map_err(|e| format!("sound output: {e}"))?;
-            Ok(Output { _stream: stream })
+            Ok(Output { _stream: stream, feed, rate })
+        }
+
+        /// The device's sample rate (what [`Output::play`]'s PCM must be at).
+        pub fn rate(&self) -> u32 {
+            self.rate
+        }
+
+        /// Play `pcm` (interleaved stereo at [`Output::rate`]) from frame `at`, on the open stream.
+        pub fn play(&self, pcm: Arc<Vec<f32>>, at: usize) {
+            let mut f = self.feed.lock().unwrap_or_else(|e| e.into_inner());
+            *f = Feed { pcm, at };
         }
     }
 
     fn build<T: cpal::SizedSample + cpal::FromSample<f32>>(
         device: &cpal::Device,
         config: &cpal::StreamConfig,
-        pcm: Arc<Vec<f32>>,
+        feed: Arc<Mutex<Feed>>,
         channels: usize,
         gain: Arc<AtomicU32>,
     ) -> Result<cpal::Stream, String> {
-        let at = AtomicUsize::new(0);
         device
             .build_output_stream(
                 config,
                 move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
-                    let mut i = at.load(Ordering::Relaxed);
+                    // Never wait on the UI thread here: a buffer of silence while it swaps the sound.
+                    let Ok(mut f) = feed.try_lock() else {
+                        data.iter_mut().for_each(|s| *s = T::from_sample(0.0));
+                        return;
+                    };
                     let g = f32::from_bits(gain.load(Ordering::Relaxed));
                     let g = if g.is_finite() { g.clamp(0.0, 1.0) } else { 1.0 };
+                    let mut i = f.at;
                     for frame in data.chunks_mut(channels) {
-                        let (l, r) = (pcm.get(i * 2).copied().unwrap_or(0.0) * g, pcm.get(i * 2 + 1).copied().unwrap_or(0.0) * g);
+                        let (l, r) = (f.pcm.get(i * 2).copied().unwrap_or(0.0) * g, f.pcm.get(i * 2 + 1).copied().unwrap_or(0.0) * g);
                         for (c, s) in frame.iter_mut().enumerate() {
                             let v = match (channels, c) {
                                 (1, _) => (l + r) * 0.5,
@@ -359,7 +388,7 @@ pub(crate) mod out {
                         }
                         i += 1;
                     }
-                    at.store(i, Ordering::Relaxed);
+                    f.at = i;
                 },
                 |e| log::warn!("sound output: {e}"),
                 None,
