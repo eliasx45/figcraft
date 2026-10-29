@@ -14,9 +14,14 @@
 //! - **What.** Every keyframed property whose segment touches the playhead ± 1 s, through every
 //!   precomp the card's comp shows (EffectCraft's `nowGraphs.list`), those containing the playhead
 //!   first, then the nearest: per property a header (thumbnail, "Layer · Prop", the ease chip ▾
-//!   listing Elias's saved Graphs and Linear), the segment's speed graph with its two influence
-//!   handles, and its two keys on a lane under the graph, draggable in time (snapped to the comp's
-//!   frames) to lengthen or shorten the move. The path and the numbers are a faint line on hover.
+//!   listing Elias's saved Graphs and Linear), the segment's speed graph with its two handles
+//!   (sideways: influence, up and down: the speed at the key, as After Effects' speed graph; a
+//!   press anywhere on the graph takes the nearer handle there), and its two keys on a lane under
+//!   the graph, draggable in time (snapped to the comp's frames) to lengthen or shorten the move.
+//!   The path and the numbers are a faint line on hover. (Elias, 29 Oct 2026,
+//!   on the shelf at 46 %: "I can't change these graphs, like change the keyframes or edit the
+//!   graph itself at hand ... let's fix it": the graph is edited by hand, handles in 2D, the
+//!   curve grabbable, grab zones at least 9 screen points.)
 //! - **Which is which.** Each card has a crop of its object from the card's current frame.
 //!   Hovering a card outlines its object on the picture (1.5 px, its own colour, [`PALETTE`], no
 //!   purple; an object off the frame gets a dot on the picture's edge); nothing is drawn on the
@@ -57,7 +62,7 @@ pub(crate) const MIN_SCALE: f32 = 0.45;
 const OUTLINE: f32 = 1.5;
 /// Half the grab zone of a handle or key (panel units; at least [`MIN_GRAB_PX`] screen points).
 const GRAB: f32 = 7.0;
-const MIN_GRAB_PX: f32 = 5.0;
+const MIN_GRAB_PX: f32 = 9.0;
 /// The thumbnail's size.
 const THUMB: egui::Vec2 = vec2(28.0, 16.0);
 /// Corner radius of the shelf (as the Timeline's panels) and of a hovered card.
@@ -137,6 +142,9 @@ pub(crate) struct Graph {
     pub interp: Interp,
     pub ease: Option<Ease>,
     pub speed: Vec<f64>,
+    /// The fastest speed in units of the segment's average (`speed` 1.0 = `peak` × average):
+    /// the scale between the graph's height and the eases' speeds.
+    pub peak: Option<f64>,
     pub object: usize,
     pub curve: Option<String>,
 }
@@ -332,8 +340,23 @@ pub(crate) fn influence_at(g: Rect, out: bool, x: f32) -> f64 {
     if v.is_finite() { v.clamp(0.1, 100.0) } else { 0.1 }
 }
 
+/// The speed (units of the segment's average) a handle dragged to `y` in graph area `g` asks for,
+/// on a graph whose top sample (drawn at 90 % of its height) is `peak` × the average.
+pub(crate) fn speed_at(g: Rect, y: f32, peak: f64) -> f64 {
+    let f = f64::from((g.max.y - y) / (g.height() * 0.9).max(1.0)).clamp(0.0, 1.0 / 0.9);
+    let v = f * peak;
+    if v.is_finite() { v.max(0.0) } else { 0.0 }
+}
+
 /// The speed curve's points in graph area `g` (samples 0..1 of the fastest, bottom to top).
+#[cfg(test)]
 pub(crate) fn curve_points(g: Rect, speed: &[f64]) -> Vec<Pos2> {
+    curve_points_scaled(g, speed, 1.0)
+}
+
+/// [`curve_points`] with every sample × `k` (a speed drag keeps the graph's height scale of when
+/// it began, so the handle stays under the pointer), never above the graph's top.
+pub(crate) fn curve_points_scaled(g: Rect, speed: &[f64], k: f64) -> Vec<Pos2> {
     let n = speed.len();
     if n < 2 {
         return vec![];
@@ -343,7 +366,8 @@ pub(crate) fn curve_points(g: Rect, speed: &[f64]) -> Vec<Pos2> {
         .enumerate()
         .map(|(i, s)| {
             let x = g.min.x + g.width() * i as f32 / (n - 1) as f32;
-            let s = if s.is_finite() { s.clamp(0.0, 1.0) as f32 } else { 0.0 };
+            let s = s * k;
+            let s = if s.is_finite() { s.clamp(0.0, 1.0 / 0.9) as f32 } else { 0.0 };
             pos2(x, g.max.y - g.height() * 0.9 * s)
         })
         .collect()
@@ -446,6 +470,10 @@ pub(crate) struct Drag {
     pub merge: String,
     pub last: f64,
     pub axis: (f64, f64),
+    /// An influence handle's: the last speed sent (units of the segment's average) and the
+    /// graph's peak when the drag began (its height scale, held still mid-drag).
+    pub last_speed: f64,
+    pub peak: f64,
 }
 
 #[derive(Default)]
@@ -711,26 +739,44 @@ fn frame_inner(app: &mut FigApp, ctx: &egui::Context, p: &mut Panel, st: &mut St
                     held = true;
                     if starts {
                         st.gestures = st.gestures.saturating_add(1);
-                        let (last, ax) = match grip {
-                            Grip::Influence { out } => {
-                                (g.ease.map(|e| if out { e.out.influence } else { e.inn.influence }).unwrap_or(0.0), (0.0, 1.0))
-                            }
+                        let side = |out: bool| g.ease.map(|e| if out { e.out } else { e.inn }).unwrap_or_default();
+                        let (last, ax, last_speed) = match grip {
+                            Grip::Influence { out } => (side(out).influence, (0.0, 1.0), side(out).speed),
                             Grip::Key { which } => {
                                 let k = g.keys();
-                                (k.get(which).copied().unwrap_or(g.start), axis(g.start, g.end, listing.frame()))
+                                (k.get(which).copied().unwrap_or(g.start), axis(g.start, g.end, listing.frame()), 0.0)
                             }
                         };
-                        st.drag = Some(Drag { who: g.who(), grip, merge: format!("nowgraphs-drag-{}", st.gestures), last, axis: ax });
+                        st.drag = Some(Drag {
+                            who: g.who(),
+                            grip,
+                            merge: format!("nowgraphs-drag-{}", st.gestures),
+                            last,
+                            axis: ax,
+                            last_speed,
+                            peak: g.peak.unwrap_or(0.0),
+                        });
                     }
                 }
+                let out_speed = out.dragged_speed;
                 if let (Some(v), Some(d)) = (out.dragged_to, st.drag.as_mut())
                     && d.who == g.who()
                 {
                     match d.grip {
-                        Grip::Influence { out } if (v - d.last).abs() > 0.05 => {
-                            d.last = v;
-                            let (o, i) = if out { (Some(v), None) } else { (None, Some(v)) };
-                            actions.push(("nowGraphs.setInfluence".into(), influence_call(g, o, i, &d.merge)));
+                        Grip::Influence { out } => {
+                            // Sideways is the influence, up and down the speed at the key.
+                            let sp = out_speed.filter(|_| d.peak > 0.0);
+                            let moved_sp = sp.is_some_and(|s| (s - d.last_speed).abs() > 0.005 * d.peak);
+                            if (v - d.last).abs() > 0.05 || moved_sp {
+                                d.last = v;
+                                let (o, i) = if out { (Some(v), None) } else { (None, Some(v)) };
+                                let mut call = influence_call(g, o, i, &d.merge);
+                                if let Some(s) = sp {
+                                    d.last_speed = s;
+                                    call[if out { "outSpeed" } else { "inSpeed" }] = json!(s);
+                                }
+                                actions.push(("nowGraphs.setInfluence".into(), call));
+                            }
                         }
                         Grip::Key { which } if (v - d.last).abs() > listing.frame() * 0.25 => {
                             d.last = v;
@@ -859,6 +905,8 @@ struct CardOut {
     /// Where the held grip is dragged to: an influence (%), or a key's time (listed comp seconds,
     /// on a frame).
     dragged_to: Option<f64>,
+    /// An influence handle's height: its speed (units of the segment's average).
+    dragged_speed: Option<f64>,
 }
 
 /// Graph card `n` (`g`) in the shelf: header (thumbnail, "Layer · Prop", ease chip), the speed
@@ -955,7 +1003,12 @@ fn card(ui: &mut egui::Ui, ctx: &egui::Context, l: &Listing, n: usize, g: &Graph
         painter.vline(x, (ga.min.y - 4.0)..=(ga.max.y + 14.0), Stroke::new(cc.px, ACCENT.gamma_multiply(0.55)));
     }
     // The speed curve: a crisp line with a faint fill under it.
-    let pts = curve_points(seg, &g.speed);
+    let infl_held = cc.drag.filter(|d| matches!(d.grip, Grip::Influence { .. }));
+    let scale = match (infl_held, g.peak) {
+        (Some(d), Some(now)) if d.peak > 0.0 && now.is_finite() => now / d.peak,
+        _ => 1.0,
+    };
+    let pts = curve_points_scaled(seg, &g.speed, scale);
     if pts.len() >= 2 {
         let mut mesh = egui::Mesh::default();
         let top_c = ACCENT.gamma_multiply(0.16);
@@ -974,6 +1027,28 @@ fn card(ui: &mut egui::Ui, ctx: &egui::Context, l: &Listing, n: usize, g: &Graph
     // The influence handles, from the curve's ends.
     let ease = g.ease.unwrap_or_default();
     let key_drag = cc.drag.is_some_and(|d| matches!(d.grip, Grip::Key { .. }));
+    // The graph itself: a press on it takes the nearer handle there (left half: the out side,
+    // right half: the in side) and drags it, as a press on the handle would. Registered before
+    // the handles and keys so they win where they are.
+    let peak = infl_held.map(|d| d.peak).filter(|k| *k > 0.0).or(g.peak).unwrap_or(0.0);
+    let body = Rect::from_min_max(pos2(seg.min.x - cc.grab, ga.min.y - 4.0), pos2(seg.max.x + cc.grab, ga.max.y + 2.0));
+    let br = ui.interact(body.intersect(cc.clip), egui::Id::new(("nowgraphs-curve", g.who())), Sense::drag());
+    let body_side = if key_drag {
+        None
+    } else if br.drag_started() {
+        br.interact_pointer_pos().map(|p| p.x < seg.center().x)
+    } else if br.dragged() {
+        infl_held.and_then(|d| match d.grip {
+            Grip::Influence { out } => Some(out),
+            Grip::Key { .. } => None,
+        })
+    } else {
+        None
+    };
+    if br.hovered() && !br.dragged() && cc.drag.is_none() {
+        ctx.set_cursor_icon(egui::CursorIcon::Grab);
+    }
+    out.widgets.push((format!("nowgraphs-graph-{n}"), body));
     for side_out in [true, false] {
         let (inf, y) = if side_out { (ease.out.influence, pts.first().map(|p| p.y)) } else { (ease.inn.influence, pts.last().map(|p| p.y)) };
         let y = y.unwrap_or(seg.max.y);
@@ -983,8 +1058,12 @@ fn card(ui: &mut egui::Ui, ctx: &egui::Context, l: &Listing, n: usize, g: &Graph
         let id = format!("nowgraphs-{}-{n}", if side_out { "out" } else { "in" });
         let zone = Rect::from_center_size(pos2(hx, y), vec2(cc.grab * 2.0, cc.grab * 2.0));
         // Ids follow the property, not the card's place: a drag survives the listing reordering.
-        let hr = ui.interact(zone.intersect(cc.clip), egui::Id::new(("nowgraphs-influence", side_out, g.who())), Sense::drag());
-        let hot = !key_drag && (hr.hovered() || hr.dragged());
+        let hr = ui
+            .interact(zone.intersect(cc.clip), egui::Id::new(("nowgraphs-influence", side_out, g.who())), Sense::drag())
+            .on_hover_text("Drag sideways for influence, up or down for speed");
+        let by_body = body_side == Some(side_out);
+        let held = cc.drag.is_some_and(|d| d.grip == Grip::Influence { out: side_out });
+        let hot = !key_drag && (hr.hovered() || hr.dragged() || by_body || held);
         painter.line_segment([pos2(key_x, y), pos2(hx, y)], Stroke::new(cc.px, KEY_GREY.gamma_multiply(if hot { 0.9 } else { 0.5 })));
         painter.circle_filled(pos2(key_x, y), 2.0, KEY_GREY);
         if hot {
@@ -992,12 +1071,15 @@ fn card(ui: &mut egui::Ui, ctx: &egui::Context, l: &Listing, n: usize, g: &Graph
         }
         painter.circle_filled(pos2(hx, y), if hot { 4.0 } else { 3.25 }, if hot { ACCENT } else { KEY_GREY });
         if hot {
-            ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            ctx.set_cursor_icon(if g.peak.is_some() { egui::CursorIcon::Move } else { egui::CursorIcon::ResizeHorizontal });
         }
-        if !key_drag && (hr.drag_started() || hr.dragged()) {
-            out.grab = Some((Grip::Influence { out: side_out }, hr.drag_started()));
-            if let Some(pos) = hr.interact_pointer_pos() {
+        if !key_drag && (hr.drag_started() || hr.dragged() || by_body) {
+            out.grab = Some((Grip::Influence { out: side_out }, hr.drag_started() || (by_body && br.drag_started())));
+            if let Some(pos) = hr.interact_pointer_pos().or_else(|| br.interact_pointer_pos()) {
                 out.dragged_to = Some(influence_at(seg, side_out, pos.x));
+                if peak > 0.0 {
+                    out.dragged_speed = Some(speed_at(seg, pos.y, peak));
+                }
             }
         }
         out.widgets.push((id, zone));
@@ -1113,7 +1195,13 @@ pub(crate) fn control(app: &mut FigApp, ctx: &egui::Context, method: &str, p: &V
                 let st = &mut app.effectcraft.nowgraphs;
                 st.gestures = st.gestures.saturating_add(1);
                 let merge = format!("nowgraphs-agent-{}", st.gestures);
-                ("nowGraphs.setInfluence", influence_call(&g, p.get("out").and_then(Value::as_f64), p.get("in").and_then(Value::as_f64), &merge))
+                let mut call = influence_call(&g, p.get("out").and_then(Value::as_f64), p.get("in").and_then(Value::as_f64), &merge);
+                for k in ["outSpeed", "inSpeed"] {
+                    if let Some(v) = p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite()) {
+                        call[k] = json!(v);
+                    }
+                }
+                ("nowGraphs.setInfluence", call)
             };
             let panel = app.effectcraft.panel.as_mut().filter(|x| x.open).ok_or("no open EffectCraft Timeline on the canvas")?;
             panel.focused = true;
