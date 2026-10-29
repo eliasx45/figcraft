@@ -17,8 +17,10 @@
 //!   listing Elias's saved Graphs and Linear), the segment's speed graph with its two handles
 //!   (sideways: influence, up and down: the speed at the key, as After Effects' speed graph; a
 //!   press anywhere on the graph takes the nearer handle there), and its two keys on a lane under
-//!   the graph, draggable in time (snapped to the comp's frames) to lengthen or shorten the move.
-//!   The path and the numbers are a faint line on hover. (Elias, 29 Oct 2026,
+//!   the graph, draggable in time (snapped to the comp's frames) to lengthen or shorten the move,
+//!   and under them the two keys' values ("from" … "to", a number per component: drag to scrub,
+//!   click to type; `keys.set`, one undo step per gesture). The path and the numbers are a faint
+//!   line on hover. (Elias, 29 Oct 2026,
 //!   on the shelf at 46 %: "I can't change these graphs, like change the keyframes or edit the
 //!   graph itself at hand ... let's fix it": the graph is edited by hand, handles in 2D, the
 //!   curve grabbable, grab zones at least 9 screen points.)
@@ -34,7 +36,7 @@
 //!   `nowgraphs-out-<n>`, `nowgraphs-in-<n>`, `nowgraphs-key0-<n>`, `nowgraphs-key1-<n>`,
 //!   `nowgraphs-ease-<n>`; screen rects) in the Timeline's registry and in [`State::widgets`]; the
 //!   control channel's `effectcraft.nowGraphs` reads the shelf (its serde [`View`], cards, objects,
-//!   rects) and `effectcraft.nowGraphs.setInfluence` / `.applyEase` / `.moveKey` / `.set` drive it
+//!   rects) and `effectcraft.nowGraphs.setInfluence` / `.applyEase` / `.moveKey` / `.setValue` / `.set` drive it
 //!   ([`control`]).
 
 use effectcraft_ui_egui::panels::timeline::TimelineHost;
@@ -53,7 +55,7 @@ pub(crate) const GAP: f32 = 12.0;
 /// Shortest shelf.
 pub(crate) const MIN_SHELF_H: f32 = 140.0;
 /// One graph card's height, the header's and the inner padding.
-pub(crate) const CARD_H: f32 = 116.0;
+pub(crate) const CARD_H: f32 = 136.0;
 pub(crate) const HEAD_H: f32 = 30.0;
 const PAD: f32 = 12.0;
 /// Below this many screen points per panel unit the shelf would be unreadable: not drawn.
@@ -136,6 +138,10 @@ pub(crate) struct Graph {
     pub end: f64,
     /// The two keys' times (`key`, then `key + 1`) in the listed comp's seconds.
     pub key_times: Option<[f64; 2]>,
+    /// The two keys' times in their layer's seconds (as `keys.set` takes them).
+    pub layer_times: Option<[f64; 2]>,
+    /// The two keys' values (`key`, then `key + 1`), as components.
+    pub values: Vec<Vec<f64>>,
     /// The precomp layers from the listed comp down to `comp` (`[{comp, layer}]`).
     pub via: Vec<Value>,
     pub contains_playhead: bool,
@@ -268,6 +274,20 @@ pub(crate) fn snap(t: f64, frame: f64) -> f64 {
         return t;
     }
     (t / frame).round() * frame
+}
+
+/// The `keys.set` call that sets graph `g`'s key `which` (0: its first, 1: its second) to `value`
+/// (its components; `merge`: the gesture's key). `None`: the listing has no layer time for it.
+pub(crate) fn value_call(g: &Graph, which: usize, value: &[f64], merge: &str) -> Option<Value> {
+    let t = g.layer_times?.get(which).copied().filter(|t| t.is_finite())?;
+    let v = if value.len() == 1 { json!(value[0]) } else { json!(value) };
+    Some(json!({"comp": g.comp, "layer": g.layer, "prop": g.prop, "time": t, "value": v, "merge": merge}))
+}
+
+/// How fast dragging a value of a move from `a` to `b` scrubs it (per screen point).
+pub(crate) fn value_speed(a: &[f64], b: &[f64]) -> f64 {
+    let span = a.iter().zip(b).map(|(x, y)| (y - x).abs()).fold(0.0, f64::max);
+    if span.is_finite() { (span / 200.0).clamp(0.01, 10.0) } else { 1.0 }
 }
 
 /// The `nowGraphs.applyEase` call that puts curve `curve` on graph `g`.
@@ -485,6 +505,8 @@ pub(crate) struct State {
     drag: Option<Drag>,
     /// Drags so far (each its own undo key).
     gestures: u64,
+    /// The undo key of the key-value edit under way (a scrub or a typed value).
+    value_merge: Option<String>,
     /// The card is playing (last frame).
     was_playing: bool,
     /// Where the shelf was drawn (screen), and its widgets this frame (screen).
@@ -648,6 +670,7 @@ fn frame_inner(app: &mut FigApp, ctx: &egui::Context, p: &mut Panel, st: &mut St
     }
     let layer_id = egui::Id::new("nowgraphs_shelf");
     ctx.set_transform_layer(egui::LayerId::new(egui::Order::Middle, layer_id), xf);
+    lift(ctx, layer_id, hover.is_some_and(|h| clip_s.contains(h)) || st.drag.is_some());
     let inv = xf.inverse();
     let clip = Rect::from_two_pos(inv * clip_s.min, inv * clip_s.max);
     let t = crate::theme::Tokens::get(ctx);
@@ -758,6 +781,15 @@ fn frame_inner(app: &mut FigApp, ctx: &egui::Context, p: &mut Panel, st: &mut St
                         });
                     }
                 }
+                if out.value_gesture || (out.value.is_some() && st.value_merge.is_none()) {
+                    st.gestures = st.gestures.saturating_add(1);
+                    st.value_merge = Some(format!("nowgraphs-value-{}", st.gestures));
+                }
+                if let Some((which, v)) = &out.value
+                    && let Some(call) = value_call(g, *which, v, st.value_merge.as_deref().unwrap_or("nowgraphs-value"))
+                {
+                    actions.push(("keys.set".into(), call));
+                }
                 let out_speed = out.dragged_speed;
                 if let (Some(v), Some(d)) = (out.dragged_to, st.drag.as_mut())
                     && d.who == g.who()
@@ -838,6 +870,18 @@ fn area(q: &[Pos2]) -> f32 {
         / 2.0
 }
 
+/// The shelf's layer goes on top of the other Middle areas while the pointer is over it (or a drag
+/// holds it). egui puts whichever Middle area was last pressed on top, and the card's viewer tools
+/// and the Timeline are Middle areas too: after a click on the card its tools' area sat above the
+/// shelf and took every press on it (Elias, 29 Oct 2026: "i cant do anythin basically on those
+/// grahs"). egui reorders at the end of the pass, so the next press lands on the shelf.
+fn lift(ctx: &egui::Context, id: egui::Id, over: bool) {
+    let layer = egui::LayerId::new(egui::Order::Middle, id);
+    if over && ctx.memory(|m| m.areas().top_layer_id(egui::Order::Middle) != Some(layer)) {
+        ctx.move_to_top(layer);
+    }
+}
+
 /// The small "Now graphs ▸" tab where the tucked-away shelf docks (canvas space too): a click
 /// brings it back.
 fn reopen_tab(ctx: &egui::Context, st: &mut State, place: &Place, canvas: Rect, interactable: bool) -> Option<Rect> {
@@ -849,6 +893,7 @@ fn reopen_tab(ctx: &egui::Context, st: &mut State, place: &Place, canvas: Rect, 
     }
     let id = egui::Id::new("nowgraphs_tab");
     ctx.set_transform_layer(egui::LayerId::new(egui::Order::Middle, id), place.xf);
+    lift(ctx, id, ctx.input(|i| i.pointer.hover_pos()).is_some_and(|h| clip_s.contains(h)));
     let inv = place.xf.inverse();
     let clip = Rect::from_two_pos(inv * clip_s.min, inv * clip_s.max);
     let t = crate::theme::Tokens::get(ctx);
@@ -907,6 +952,10 @@ struct CardOut {
     dragged_to: Option<f64>,
     /// An influence handle's height: its speed (units of the segment's average).
     dragged_speed: Option<f64>,
+    /// A key's value changed in its number fields: which key and its new components.
+    value: Option<(usize, Vec<f64>)>,
+    /// A number field began a drag or got the keyboard: a new undo step.
+    value_gesture: bool,
 }
 
 /// Graph card `n` (`g`) in the shelf: header (thumbnail, "Layer · Prop", ease chip), the speed
@@ -1119,6 +1168,43 @@ fn card(ui: &mut egui::Ui, ctx: &egui::Context, l: &Listing, n: usize, g: &Graph
         let frames = ((keys[1] - keys[0]).abs() / frame).round();
         painter.text(pos2(seg.center().x, lane_y), egui::Align2::CENTER_CENTER, format!("{frames:.0} f"), FontId::proportional(9.5), t.text);
     }
+    // The keys' values under them: "from" at the left, "to" at the right, one number per
+    // component (drag to scrub, click to type), each change a `keys.set`.
+    let row = Rect::from_min_max(pos2(inner.min.x, lane_y + 9.0), pos2(inner.max.x, lane_y + 27.0));
+    if g.layer_times.is_some() && g.values.len() == 2 && !g.values[0].is_empty() && g.values[0].len() <= 4 {
+        let speed = value_speed(&g.values[0], &g.values[1]);
+        let half = row.width() / 2.0 - 6.0;
+        for which in 0..2 {
+            let vals = &g.values[which];
+            let k = vals.len() as f32;
+            let w = ((half - 26.0 - (k - 1.0) * 4.0) / k).clamp(30.0, 64.0);
+            let total = 26.0 + k * w + (k - 1.0) * 4.0;
+            let x0 = if which == 0 { row.min.x } else { row.max.x - total };
+            painter.text(
+                pos2(x0, row.center().y),
+                egui::Align2::LEFT_CENTER,
+                if which == 0 { "from" } else { "to" },
+                FontId::proportional(9.5),
+                t.text_secondary,
+            );
+            let mut next = vals.clone();
+            let mut changed = false;
+            for (c, v) in next.iter_mut().enumerate() {
+                let r = Rect::from_min_size(pos2(x0 + 26.0 + c as f32 * (w + 4.0), row.min.y), vec2(w, row.height()));
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt(("nowgraphs-value", which, c, g.who())));
+                child.set_clip_rect(r.intersect(cc.clip));
+                child.style_mut().override_font_id = Some(FontId::proportional(10.5));
+                child.spacing_mut().interact_size.y = row.height();
+                let resp = child.add_sized(r.size(), egui::DragValue::new(v).speed(speed).max_decimals(2));
+                changed |= resp.changed();
+                out.value_gesture |= resp.drag_started() || resp.gained_focus();
+                out.widgets.push((format!("nowgraphs-value{which}-{c}-{n}"), r));
+            }
+            if changed {
+                out.value = Some((which, next));
+            }
+        }
+    }
     // On hover: the path and the numbers, faint.
     if out.hovered && !key_drag {
         let line = format!(
@@ -1144,7 +1230,8 @@ fn card(ui: &mut egui::Ui, ctx: &egui::Context, l: &Listing, n: usize, g: &Graph
 
 /// `effectcraft.nowGraphs` (read the shelf), `.setInfluence {card, out?, in?}`, `.applyEase
 /// {card, curve}`, `.moveKey {card, which (0: the segment's first key, 1: its second), time (the
-/// listed comp's seconds)}` (edit card `card`'s segment, as the shelf does) and `.set {closed?,
+/// listed comp's seconds)}`, `.setValue {card, which, value}` (edit card `card`'s segment, as the
+/// shelf does) and `.set {closed?,
 /// hoverCard?, hoverObject?, scroll?}`.
 pub(crate) fn control(app: &mut FigApp, ctx: &egui::Context, method: &str, p: &Value) -> Result<Value, String> {
     match method {
@@ -1166,7 +1253,7 @@ pub(crate) fn control(app: &mut FigApp, ctx: &egui::Context, method: &str, p: &V
             ctx.request_repaint();
             Ok(inspect(app))
         }
-        "effectcraft.nowGraphs.setInfluence" | "effectcraft.nowGraphs.applyEase" | "effectcraft.nowGraphs.moveKey" => {
+        "effectcraft.nowGraphs.setInfluence" | "effectcraft.nowGraphs.applyEase" | "effectcraft.nowGraphs.moveKey" | "effectcraft.nowGraphs.setValue" => {
             let n = p.get("card").and_then(Value::as_u64).map(|n| n as usize).ok_or("`card` (the graph card's index) required")?;
             let g = app
                 .effectcraft
@@ -1177,7 +1264,25 @@ pub(crate) fn control(app: &mut FigApp, ctx: &egui::Context, method: &str, p: &V
                 .cloned()
                 .ok_or_else(|| format!("no graph card {n} (effectcraft.nowGraphs lists them)"))?;
             let top = app.effectcraft.nowgraphs.listing.comp;
-            let (cmd, params) = if method.ends_with("moveKey") {
+            let (cmd, params) = if method.ends_with("setValue") {
+                let which = p
+                    .get("which")
+                    .and_then(Value::as_u64)
+                    .filter(|w| *w <= 1)
+                    .ok_or("`which` (0: the segment's first key, 1: its second) required")?;
+                let value: Vec<f64> = match p.get("value") {
+                    Some(Value::Number(n)) => n.as_f64().into_iter().collect(),
+                    Some(Value::Array(a)) => a.iter().filter_map(Value::as_f64).collect(),
+                    _ => vec![],
+                };
+                if value.is_empty() {
+                    return Err("`value` (a number, or [x, y…] as the card's values list it) required".into());
+                }
+                let st = &mut app.effectcraft.nowgraphs;
+                st.gestures = st.gestures.saturating_add(1);
+                let merge = format!("nowgraphs-agent-{}", st.gestures);
+                ("keys.set", value_call(&g, which as usize, &value, &merge).ok_or("this graph has no key times to set")?)
+            } else if method.ends_with("moveKey") {
                 let which = p
                     .get("which")
                     .and_then(Value::as_u64)
@@ -1233,7 +1338,7 @@ pub(crate) fn inspect(app: &FigApp) -> Value {
             "trail": g.trail, "comp": g.comp, "layer": g.layer, "path": g.path, "key": g.key,
             "start": g.start, "end": g.end, "keyTimes": g.keys(), "containsPlayhead": g.contains_playhead,
             "object": g.object, "colour": hex(colour(g.object)),
-            "ease": ease_label(l, g), "curve": g.curve, "influence": g.ease.map(|e| json!({"out": e.out.influence, "in": e.inn.influence})),
+            "ease": ease_label(l, g), "curve": g.curve, "values": g.values, "influence": g.ease.map(|e| json!({"out": e.out.influence, "in": e.inn.influence})),
             "rect": widget(&format!("nowgraphs-card-{n}")), "easeChip": widget(&format!("nowgraphs-ease-{n}")),
             "outHandle": widget(&format!("nowgraphs-out-{n}")), "inHandle": widget(&format!("nowgraphs-in-{n}")),
             "firstKey": widget(&format!("nowgraphs-key0-{n}")), "secondKey": widget(&format!("nowgraphs-key1-{n}")),
