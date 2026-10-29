@@ -34,6 +34,18 @@
 //!   corner, at any zoom, win over the panels' content ([`edge_at`]); hovered or dragged, the
 //!   edge shows its resize cursor and an accent line (a grip at a corner), and a drag stays
 //!   captured until the button is let go.
+//! - **The card resizes from every side, and snaps.** Besides the Timeline's and Effect Controls'
+//!   edges, the picture's top edge, right edge and top corners resize the picture (its comp's
+//!   aspect kept, the opposite side held still). The panels are laid out again round it at their
+//!   own size (the card's panel scale is frozen at its first resize, plugin data [`PANEL_K_KEY`]),
+//!   not scaled with it: a bigger picture, the same text. One undo step per drag. Every edge drag
+//!   snaps the edge to other layers and cards (their panels too), ruler guides and the visible
+//!   canvas's edges and centre, with FigCraft's smart guides ([`figcraft_engine::snap::Targets`];
+//!   ⌘ held: no snapping; View ▸ Snap to objects off: none). Moving a card snaps the whole of it
+//!   the same way (the engine's Move, through `Session::snap_extras`).
+//! - **Fill the view.** A double-click on the open Timeline's header glides the view so the card
+//!   and its panels fill the visible canvas; another double-click there glides back
+//!   ([`crate::effectcraft_cards::fill_toggle`]).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -54,6 +66,14 @@ pub(crate) const HEIGHT_KEY: &str = "effectcraft.timelineHeight";
 /// The board page's plugin data holding Effect Controls' width (page units), for every card of the
 /// board (a card's own, from before 29 Oct, is read when the page has none).
 pub(crate) const FX_WIDTH_KEY: &str = "effectcraft.effectControlsWidth";
+/// The card's plugin data holding its panel scale (page units per panel unit) once the card has
+/// been resized from its picture's edges: from then on its panels keep their size whatever the
+/// picture's ([`card_scale`] before that).
+pub(crate) const PANEL_K_KEY: &str = "effectcraft.panelScale";
+/// The picture's least width when resized from its edges (panel units).
+const MIN_PICTURE: f64 = 160.0;
+/// And its largest side (page units).
+const MAX_PICTURE: f64 = 100_000.0;
 /// The card's plugin data holding what its open Timeline moved to make room ([`make_room`]):
 /// `{"dx", "dy", "right": [ids], "down": [ids]}`, page units.
 pub(crate) const ROOM_KEY: &str = "effectcraft.roomMade";
@@ -102,14 +122,20 @@ pub(crate) fn card_scale(w: f64, h: f64) -> f64 {
 
 /// The open Timeline's page size for a card of page size `w`×`h` and the width and height asked
 /// for (dragged at its edges).
+#[cfg(test)]
 pub(crate) fn open_size(w: f64, h: f64, asked: Option<f64>, asked_h: Option<f64>) -> (f64, f64) {
+    open_size_k(w, h, card_scale(w, h), asked, asked_h)
+}
+
+/// The open Timeline's page size at panel scale `k`.
+fn open_size_k(w: f64, h: f64, k: f64, asked: Option<f64>, asked_h: Option<f64>) -> (f64, f64) {
     let side = w.max(h).max(1.0);
     let least = least_width(w, h);
     let width = match asked.filter(|a| a.is_finite() && *a > 0.0) {
         Some(a) => a.clamp(least, least.max(side * MAX_WIDTH)),
         None => least.max(side),
     };
-    let (lo, hi) = height_range(w, h);
+    let (lo, hi) = height_range_k(w, h, k);
     let height = match asked_h.filter(|a| a.is_finite() && *a > 0.0) {
         Some(a) => a.clamp(lo, hi),
         None => side * HEIGHT_SHARE,
@@ -124,9 +150,15 @@ pub(crate) fn least_width(w: f64, h: f64) -> f64 {
 }
 
 /// The heights a card's Timeline may be dragged to (page units).
+#[cfg(test)]
 pub(crate) fn height_range(w: f64, h: f64) -> (f64, f64) {
+    height_range_k(w, h, card_scale(w, h))
+}
+
+/// The heights a Timeline may be dragged to at panel scale `k`.
+fn height_range_k(w: f64, h: f64, k: f64) -> (f64, f64) {
     let side = w.max(h).max(1.0);
-    let lo = (MIN_HEIGHT * card_scale(w, h)).min(side * HEIGHT_SHARE);
+    let lo = (MIN_HEIGHT * k).min(side * HEIGHT_SHARE);
     (lo, lo.max(side * MAX_HEIGHT))
 }
 
@@ -161,14 +193,19 @@ pub(crate) struct Size {
 }
 
 /// Effect Controls' widths for a card of page size `w`×`h`: (least, default, most).
+#[cfg(test)]
 pub(crate) fn fx_range(w: f64, h: f64) -> (f64, f64, f64) {
-    let k = card_scale(w, h);
+    fx_range_k(card_scale(w, h))
+}
+
+/// Effect Controls' widths (least, default, most) at panel scale `k`.
+fn fx_range_k(k: f64) -> (f64, f64, f64) {
     (FX_MIN * k, FX_WIDTH * k, FX_MAX * k)
 }
 
-/// Effect Controls' page width for the width asked for.
-pub(crate) fn fx_width(w: f64, h: f64, asked: Option<f64>) -> f64 {
-    let (lo, def, hi) = fx_range(w, h);
+/// Effect Controls' page width at panel scale `k` for the width asked for.
+fn fx_width_k(k: f64, asked: Option<f64>) -> f64 {
+    let (lo, def, hi) = fx_range_k(k);
     asked.filter(|a| a.is_finite() && *a > 0.0).map_or(def, |a| a.clamp(lo, hi))
 }
 
@@ -176,16 +213,21 @@ pub(crate) fn fx_width(w: f64, h: f64, asked: Option<f64>) -> f64 {
 /// `bars` layer bars; `asked`, the sizes dragged (the closed strip is as wide as its card, so a
 /// closed board keeps its grid).
 pub(crate) fn geom(card: PRect, asked: Size, open: bool, bars: usize) -> Geom {
+    geom_k(card, asked, None, open, bars)
+}
+
+/// [`geom`] at the card's frozen panel scale `k` ([`PANEL_K_KEY`]; `None`: [`card_scale`]).
+pub(crate) fn geom_k(card: PRect, asked: Size, k: Option<f64>, open: bool, bars: usize) -> Geom {
     let (w, h) = (card.width(), card.height());
-    let k = card_scale(w, h);
-    let (tw, th) = open_size(w, h, asked.width, asked.height);
+    let k = k.filter(|k| k.is_finite() && *k > 0.0).map_or_else(|| card_scale(w, h), |k| k.clamp(0.05, 50.0));
+    let (tw, th) = open_size_k(w, h, k, asked.width, asked.height);
     let gap = GAP * k;
     let y0 = card.y1 + gap;
     if open {
         // Effect Controls left of the picture, its height; the viewer bar under the picture; the
         // Timeline under both, from Effect Controls' left edge.
         let fx1 = card.x0 - gap;
-        let fx = PRect::new(fx1 - fx_width(w, h, asked.fx), card.y0, fx1, card.y1);
+        let fx = PRect::new(fx1 - fx_width_k(k, asked.fx), card.y0, fx1, card.y1);
         let footer = PRect::new(card.x0, y0, card.x1, y0 + FOOTER * k);
         let sy = footer.y1 + gap;
         let strip = PRect::new(fx.x0, sy, (fx.x0 + tw).max(card.x1), sy + th);
@@ -219,7 +261,8 @@ fn asked(doc: &Document, id: NodeId, key: &str) -> Option<f64> {
 /// Card `id`'s strip as it stands (`open`: its Timeline is open; `bars`: its closed strip's).
 pub(crate) fn geom_of(doc: &Document, id: NodeId, open: bool, bars: usize) -> Option<Geom> {
     let b = doc.world_bounds(id)?;
-    (b.width() > 0.0 && b.height() > 0.0 && b.x0.is_finite() && b.y0.is_finite()).then(|| geom(b, asked_size(doc, id), open, bars))
+    (b.width() > 0.0 && b.height() > 0.0 && b.x0.is_finite() && b.y0.is_finite())
+        .then(|| geom_k(b, asked_size(doc, id), asked(doc, id, PANEL_K_KEY), open, bars))
 }
 
 /// A page box on screen.
@@ -314,6 +357,11 @@ impl Loader {
                 p
             }
         }
+    }
+
+    /// How many layer bars card `id`'s closed strip shows (1 until they are read).
+    pub(crate) fn peek_bars(&self, doc: &Document, id: NodeId) -> usize {
+        doc.node(id).and_then(|n| n.effectcraft.as_deref()).and_then(|c| self.peek(c)).map_or(1, |b| b.bars.len().max(1))
     }
 
     /// The bars of card comp `c`, when read.
@@ -478,6 +526,15 @@ pub(crate) enum Edge {
     Corner,
     /// Effect Controls' left edge (they sit left of the picture): their width, the board's.
     FxLeft,
+    /// The picture's top edge (and Effect Controls' beside it): the picture's size, its bottom
+    /// left held.
+    Top,
+    /// The picture's right edge: its size, its top left held.
+    PicRight,
+    /// The top-right corner: its size, its bottom left held.
+    PicTopRight,
+    /// The top-left corner (Effect Controls' top left): its size, its bottom right held.
+    PicTopLeft,
 }
 
 impl Edge {
@@ -487,14 +544,16 @@ impl Edge {
             Edge::Bottom => "Heighten Timeline",
             Edge::Corner => "Resize Timeline",
             Edge::FxLeft => "Widen Effect Controls",
+            Edge::Top | Edge::PicRight | Edge::PicTopRight | Edge::PicTopLeft => "Resize card",
         }
     }
 
     pub(crate) fn cursor(self) -> egui::CursorIcon {
         match self {
-            Edge::Right | Edge::FxLeft => egui::CursorIcon::ResizeHorizontal,
-            Edge::Bottom => egui::CursorIcon::ResizeVertical,
-            Edge::Corner => egui::CursorIcon::ResizeNwSe,
+            Edge::Right | Edge::FxLeft | Edge::PicRight => egui::CursorIcon::ResizeHorizontal,
+            Edge::Bottom | Edge::Top => egui::CursorIcon::ResizeVertical,
+            Edge::Corner | Edge::PicTopLeft => egui::CursorIcon::ResizeNwSe,
+            Edge::PicTopRight => egui::CursorIcon::ResizeNeSw,
         }
     }
 
@@ -507,7 +566,46 @@ impl Edge {
             Edge::Bottom => Size { height, ..Size::default() },
             Edge::Corner => Size { width, height, fx: None },
             Edge::FxLeft => Size { fx: g.fx.map(|f| f.x1 - x), ..Size::default() },
+            Edge::Top | Edge::PicRight | Edge::PicTopRight | Edge::PicTopLeft => Size::default(),
         }
+    }
+
+    /// Whether the edge moves along x, along y (a corner: both).
+    fn axes(self) -> (bool, bool) {
+        match self {
+            Edge::Right | Edge::FxLeft | Edge::PicRight => (true, false),
+            Edge::Bottom | Edge::Top => (false, true),
+            Edge::Corner | Edge::PicTopRight | Edge::PicTopLeft => (true, true),
+        }
+    }
+
+    /// The picture's new page box for a drag of a picture edge to (`x`, `y`) (the point
+    /// [`Self::at`] names) on a card at `g`: the comp's aspect kept, the opposite side held, the
+    /// size kept between [`MIN_PICTURE`] panel units wide and [`MAX_PICTURE`]. `None` for the
+    /// Timeline's edges.
+    pub(crate) fn picture(self, g: &Geom, x: f64, y: f64) -> Option<PRect> {
+        let c = g.card;
+        let aspect = c.width() / c.height();
+        if !aspect.is_finite() || aspect <= 0.0 || !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        // Effect Controls (and the gap) sit between the top-left corner's point and the picture.
+        let lead = g.fx.map_or(0.0, |f| c.x0 - f.x0);
+        let w = match self {
+            Edge::PicRight => x - c.x0,
+            Edge::Top => (c.y1 - y) * aspect,
+            Edge::PicTopRight => (x - c.x0).max((c.y1 - y) * aspect),
+            Edge::PicTopLeft => (c.x1 - (x + lead)).max((c.y1 - y) * aspect),
+            _ => return None,
+        };
+        let lo = MIN_PICTURE * g.k;
+        let w = w.clamp(lo, lo.max(MAX_PICTURE.min(MAX_PICTURE * aspect)));
+        let h = w / aspect;
+        Some(match self {
+            Edge::PicRight => PRect::new(c.x0, c.y0, c.x0 + w, c.y0 + h),
+            Edge::PicTopLeft => PRect::new(c.x1 - w, c.y1 - h, c.x1, c.y1),
+            _ => PRect::new(c.x0, c.y1 - h, c.x0 + w, c.y1),
+        })
     }
 
     /// Where the edge is on the page for a Timeline at `g` (the point a drag moves).
@@ -517,7 +615,80 @@ impl Edge {
             Edge::Right | Edge::Corner => (g.strip.x1, g.strip.y1),
             Edge::Bottom => (g.strip.x1, g.strip.y1),
             Edge::FxLeft => (fx.x0, fx.y1),
+            Edge::Top => (g.card.x0, g.card.y0),
+            Edge::PicRight | Edge::PicTopRight => (g.card.x1, g.card.y0),
+            Edge::PicTopLeft => (fx.x0.min(g.card.x0), g.card.y0),
         }
+    }
+}
+
+/// The picture edge whose resize zone holds screen point `p`, for a card picture at `pic` and its
+/// Effect Controls at `fx` (screen): its top corners ([`CORNER`] points either way), then its top
+/// edge (across Effect Controls too; [`BAND`] points inside, half that outside, so the title row
+/// above keeps its clicks) and its right edge ([`BAND`] either side). [`edge_at`]'s win over these.
+pub(crate) fn picture_edge_at(pic: Rect, fx: Option<Rect>, p: Pos2) -> Option<Edge> {
+    let left = fx.map_or(pic.min.x, |f| f.min.x.min(pic.min.x));
+    let near = |c: Pos2| (p.x - c.x).abs() <= CORNER && (p.y - c.y).abs() <= CORNER;
+    if near(pos2(pic.max.x, pic.min.y)) {
+        return Some(Edge::PicTopRight);
+    }
+    if near(pos2(left, pic.min.y)) {
+        return Some(Edge::PicTopLeft);
+    }
+    if p.y >= pic.min.y - BAND / 2.0 && p.y <= pic.min.y + BAND && p.x >= left && p.x <= pic.max.x {
+        return Some(Edge::Top);
+    }
+    if (p.x - pic.max.x).abs() <= BAND && p.y >= pic.min.y && p.y <= pic.max.y {
+        return Some(Edge::PicRight);
+    }
+    None
+}
+
+/// The screen rectangles [`picture_edge_at`]'s zones reach.
+pub(crate) fn picture_zones(pic: Rect, fx: Option<Rect>) -> Vec<Rect> {
+    let left = fx.map_or(pic.min.x, |f| f.min.x.min(pic.min.x));
+    let c = egui::Vec2::splat(CORNER * 2.0);
+    vec![
+        Rect::from_min_max(pos2(left, pic.min.y - BAND / 2.0), pos2(pic.max.x, pic.min.y + BAND)),
+        Rect::from_min_max(pos2(pic.max.x - BAND, pic.min.y), pos2(pic.max.x + BAND, pic.max.y)),
+        Rect::from_center_size(pos2(pic.max.x, pic.min.y), c),
+        Rect::from_center_size(pos2(left, pic.min.y), c),
+    ]
+}
+
+/// Draw a picture edge's affordance (hovered or dragged): an accent line along it, a grip at a
+/// corner. `pic`, `fx`: screen rectangles.
+pub(crate) fn draw_picture_edge(painter: &egui::Painter, pic: Rect, fx: Option<Rect>, edge: Edge) {
+    let t = crate::theme::Tokens::get(painter.ctx());
+    let line = Stroke::new(2.0, t.accent);
+    let left = fx.map_or(pic.min.x, |f| f.min.x.min(pic.min.x));
+    let top = || {
+        painter.hline(left..=pic.max.x, pic.min.y, line);
+    };
+    let right = || {
+        painter.vline(pic.max.x, pic.y_range(), line);
+    };
+    let grip = |c: Pos2, sx: f32| {
+        for d in [4.0, 8.0, 12.0] {
+            painter.line_segment([c + vec2(sx * d, 1.5), c + vec2(sx * 1.5, d)], Stroke::new(1.5, t.accent));
+        }
+    };
+    match edge {
+        Edge::Top => top(),
+        Edge::PicRight => right(),
+        Edge::PicTopRight => {
+            top();
+            right();
+            grip(pos2(pic.max.x, pic.min.y), -1.0);
+        }
+        Edge::PicTopLeft => {
+            top();
+            if let Some(f) = fx {
+                painter.vline(f.min.x, f.y_range(), line);
+            }
+            grip(pos2(left, pic.min.y), 1.0);
+        }
+        _ => {}
     }
 }
 
@@ -639,6 +810,8 @@ pub(crate) fn draw_edge(painter: &egui::Painter, strip: Rect, fx: Option<Rect>, 
             painter.hline(strip.min.x..=right, strip.max.y, line);
             grip(strip.max);
         }
+        // The picture's: [`draw_picture_edge`].
+        Edge::Top | Edge::PicRight | Edge::PicTopRight | Edge::PicTopLeft => {}
     }
 }
 
@@ -650,6 +823,55 @@ pub(crate) struct Widen {
     pub edge: Edge,
     pub grab: (f64, f64),
     pub started: bool,
+    /// What the edge snaps to, gathered when the drag starts ([`snap_targets`]).
+    pub snap: Option<figcraft_engine::snap::Targets>,
+}
+
+/// Screen points within which a dragged edge snaps (FigCraft's own resize handles').
+const SNAP_PX: f64 = 5.0;
+
+/// What card `card`'s edges snap to: FigCraft's targets for the card (other layers, ruler guides),
+/// the other cards' panels and the visible canvas's edges and centre (`view`, page units).
+fn snap_targets(app: &FigApp, card: NodeId, view: PRect) -> Option<figcraft_engine::snap::Targets> {
+    let ds = app.session.ds().ok()?;
+    let mut t = figcraft_engine::snap::Targets::gather(&ds.doc, ds.page, &[card]);
+    for (owner, r) in &app.session.snap_extras {
+        if *owner != card {
+            t.add_box(*r);
+        }
+    }
+    if view.is_finite() && view.width() > 0.0 && view.height() > 0.0 {
+        t.add_view(view);
+    }
+    Some(t)
+}
+
+/// Page point (`x`, `y`) of a dragged `edge` snapped by `t` (along the axes the edge moves), and
+/// the guides to show.
+fn snapped(t: &figcraft_engine::snap::Targets, edge: Edge, x: f64, y: f64, zoom: f64) -> (f64, f64, Vec<figcraft_engine::snap::Guide>) {
+    let (sx, sy) = edge.axes();
+    let (dx, dy, guides) = t.snap_point(x, y, SNAP_PX / zoom.max(1e-6));
+    // A vertical guide is an x snap, a horizontal one a y snap: only those of the axes that move.
+    let guides = guides.into_iter().filter(|g| if (g.x0 - g.x1).abs() < 1e-9 { sx } else { sy }).collect();
+    (x + if sx { dx } else { 0.0 }, y + if sy { dy } else { 0.0 }, guides)
+}
+
+/// Resize card `card`'s picture in `doc` (the gesture's snapshot) to page box `pic`: its panels
+/// keep the size they have at panel scale `k` (frozen on the card, [`PANEL_K_KEY`]), and the room
+/// it needs is made again ([`make_room`]).
+pub(crate) fn resize_picture(doc: &mut Document, page: NodeId, card: NodeId, pic: PRect, k: f64, strips: &[(NodeId, usize)]) -> Option<()> {
+    let ok = [pic.x0, pic.y0, pic.x1, pic.y1, k].iter().all(|v| v.is_finite()) && pic.width() >= 1.0 && pic.height() >= 1.0 && k > 0.0;
+    if !ok || doc.node(card)?.effectcraft.is_none() {
+        return None;
+    }
+    {
+        let n = doc.get_mut(card).ok()?;
+        n.plugin_data.entry(PANEL_K_KEY.into()).or_insert_with(|| format!("{k:.6}"));
+        n.width = pic.width();
+        n.height = pic.height();
+    }
+    let _ = doc.set_world_transform(card, figcraft_geom::Affine::translate((pic.x0, pic.y0)));
+    make_room(doc, page, card, strips)
 }
 
 /// The top-level node (a child of `page`) holding `id`.
@@ -670,15 +892,16 @@ fn top_of(doc: &Document, page: NodeId, id: NodeId) -> NodeId {
 /// counts.
 pub(crate) fn resize(doc: &mut Document, page: NodeId, card: NodeId, size: Size, strips: &[(NodeId, usize)]) -> Option<()> {
     let b = doc.world_bounds(card)?;
+    let k = geom_of(doc, card, true, 0)?.k;
     let least = least_width(b.width(), b.height());
-    let (lo, hi) = height_range(b.width(), b.height());
+    let (lo, hi) = height_range_k(b.width(), b.height(), k);
     if !least.is_finite() || !lo.is_finite() || doc.node(card)?.effectcraft.is_none() {
         return None;
     }
     let side = b.width().max(b.height());
     let width = size.width.map(|w| if w.is_finite() { w.clamp(least, least.max(side * MAX_WIDTH)) } else { least });
     let height = size.height.map(|h| if h.is_finite() { h.clamp(lo, hi) } else { lo });
-    let (fx_lo, _, fx_hi) = fx_range(b.width(), b.height());
+    let (fx_lo, _, fx_hi) = fx_range_k(k);
     let fx = size.fx.map(|w| if w.is_finite() { w.clamp(fx_lo, fx_hi) } else { fx_lo });
     {
         let data = &mut doc.get_mut(card).ok()?.plugin_data;
@@ -868,13 +1091,17 @@ pub(crate) fn edges_input(app: &mut FigApp, ctx: &egui::Context, card: NodeId, g
             let _ = app.session.commit_interaction();
         }
     }
+    let pic = on_screen(app, g.card);
     if app.effectcraft.widen.is_none() {
-        let over = pos.filter(|p| app.canvas.rect.contains(*p)).and_then(|p| edge_at(strip, fx, p));
+        let over = pos.filter(|p| app.canvas.rect.contains(*p)).and_then(|p| edge_at(strip, fx, p).or_else(|| picture_edge_at(pic, fx, p)));
         let Some(edge) = over else { return None };
         if pressed && !egui::Popup::is_any_open(ctx) {
             let (ex, ey) = edge.at(g);
             let p = pos.map(|p| app.to_page(p)).unwrap_or_default();
-            app.effectcraft.widen = Some(Widen { card, edge, grab: (p.x - ex, p.y - ey), started: false });
+            let c = app.canvas.rect;
+            let (a, b) = (app.to_page(c.min), app.to_page(c.max));
+            let snap = snap_targets(app, card, PRect::new(a.x, a.y, b.x, b.y));
+            app.effectcraft.widen = Some(Widen { card, edge, grab: (p.x - ex, p.y - ey), started: false, snap });
         }
         return Some(edge);
     }
@@ -883,28 +1110,41 @@ pub(crate) fn edges_input(app: &mut FigApp, ctx: &egui::Context, card: NodeId, g
         if app.effectcraft.widen.take().is_some_and(|w| w.started) {
             let _ = app.session.commit_interaction();
         }
+        app.session.tool.overlay.guides.clear();
         return Some(edge);
     }
     let Some(p) = pos.map(|p| app.to_page(p)) else { return Some(edge) };
     if !past {
         return Some(edge);
     }
-    let (doc, page) = match app.session.ds() {
-        Ok(ds) => (ds.doc.clone(), ds.page),
+    let (strips, page, snap_on, zoom) = match app.session.ds() {
+        Ok(ds) => (strip_bars(app, &ds.doc, ds.page, card), ds.page, ds.view.snap_objects, ds.view.zoom),
         Err(_) => return Some(edge),
     };
-    let strips = strip_bars(app, &doc, page, card);
+    // ⌘ (Control on Windows and Linux) held while dragging suspends snapping, as for layers.
+    let snap_on = snap_on && !ctx.input(|i| i.modifiers.command || i.modifiers.ctrl);
     let Some(w) = app.effectcraft.widen.as_mut() else { return Some(edge) };
     if !w.started {
         w.started = true;
         let _ = app.session.begin_interaction(edge.label());
     }
     let Some(w) = app.effectcraft.widen.as_ref() else { return Some(edge) };
-    let size = edge.size(g, p.x - w.grab.0, p.y - w.grab.1);
+    let (x, y) = (p.x - w.grab.0, p.y - w.grab.1);
+    let (x, y, guides) = match w.snap.as_ref().filter(|_| snap_on) {
+        Some(t) => snapped(t, edge, x, y, zoom),
+        None => (x, y, Vec::new()),
+    };
+    let to_pic = edge.picture(g, x, y);
+    let size = edge.size(g, x, y);
+    let k = g.k;
     let _ = app.session.preview(|d, _| {
-        resize(d, page, card, size, &strips);
+        match to_pic {
+            Some(r) => resize_picture(d, page, card, r, k, &strips),
+            None => resize(d, page, card, size, &strips),
+        };
         Ok(())
     });
+    app.session.tool.overlay.guides = guides;
     Some(edge)
 }
 

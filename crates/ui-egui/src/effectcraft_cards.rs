@@ -121,6 +121,11 @@ pub(crate) struct State {
     preview_factor: Option<u32>,
     /// Each visible card's frame size for its size on screen (Auto).
     auto: HashMap<NodeId, u32>,
+    /// Each visible card's frame size held while its size on screen changes ([`steady_sides`]):
+    /// held, the size asked for now, since when.
+    steady: HashMap<NodeId, (u32, u32, f64)>,
+    /// The card filling the view ([`fill_toggle`]): the view it came from and the one it fills.
+    fill: Option<(NodeId, (f64, f64, f64), (f64, f64, f64))>,
 }
 
 // ------------------------------------------------------------------------------------------
@@ -382,6 +387,52 @@ pub(crate) fn fly(app: &mut FigApp, from: (f64, f64, f64), to: (f64, f64, f64), 
     app.effectcraft.cards.glide = Some(Glide { from, to, since: None, last: None });
 }
 
+/// Screen points kept round a card filling the view.
+const FILL_MARGIN: f64 = 16.0;
+/// The most a fill zooms in.
+const FILL_MAX_ZOOM: f64 = 8.0;
+
+/// The view (centre x, centre y, zoom) in which page box `r` fills a `vw`×`vh` viewport
+/// ([`FILL_MARGIN`] kept round it).
+pub(crate) fn view_to_fill(viewport: (f64, f64), r: PRect) -> Option<(f64, f64, f64)> {
+    let (vw, vh) = viewport;
+    let ok = [vw, vh, r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite()) && vw > 2.0 * FILL_MARGIN && vh > 2.0 * FILL_MARGIN;
+    if !ok || r.width() <= 0.0 || r.height() <= 0.0 {
+        return None;
+    }
+    let z = ((vw - 2.0 * FILL_MARGIN) / r.width()).min((vh - 2.0 * FILL_MARGIN) / r.height());
+    Some((r.center().x, r.center().y, z.clamp(figcraft_engine::ViewState::MIN_ZOOM, FILL_MAX_ZOOM)))
+}
+
+/// Fork: a double-click on the open Timeline's header (Elias, 29 Oct 2026: EffectCraft "hard to
+/// edit like this" at 46 %). The view glides so card `card`, its panels and its Timeline fill the
+/// visible canvas; done again while it still fills it, the view glides back to where it was.
+pub(crate) fn fill_toggle(app: &mut FigApp, card: NodeId) {
+    let motion = !app.reduce_motion();
+    let Ok(ds) = app.session.ds() else { return };
+    let (now, viewport) = ((ds.view.cx, ds.view.cy, ds.view.zoom), (ds.view.vw, ds.view.vh));
+    let shown = shown_box(&ds.doc, card, true);
+    let near = |a: (f64, f64, f64), b: (f64, f64, f64)| {
+        let tol = 2.0 / b.2.max(1e-9);
+        (a.0 - b.0).abs() < tol && (a.1 - b.1).abs() < tol && (a.2 / b.2 - 1.0).abs() < 0.01
+    };
+    if let Some((c, back, to)) = app.effectcraft.cards.fill
+        && c == card
+        && near(now, to)
+    {
+        app.effectcraft.cards.fill = None;
+        app.effectcraft.cards.glide = Some(Glide { from: now, to: back, since: None, last: None });
+        return;
+    }
+    let Some(to) = shown.and_then(|r| view_to_fill(viewport, r)) else { return };
+    app.effectcraft.cards.fill = Some((card, now, to));
+    if motion {
+        app.effectcraft.cards.glide = Some(Glide { from: now, to, since: None, last: None });
+    } else {
+        let _ = app.session.execute("view.set", &json!({"cx": to.0, "cy": to.1, "zoom": to.2}));
+    }
+}
+
 /// Eased progress (ease-out cubic) at `u` (0..1).
 pub(crate) fn ease(u: f64) -> f64 {
     let u = if u.is_finite() { u.clamp(0.0, 1.0) } else { 1.0 };
@@ -607,6 +658,38 @@ pub(crate) fn shape_wanted(app: &mut FigApp, wanted: &mut [(NodeId, EcComp, u32,
             w.3 = f;
         }
     }
+}
+
+/// How long a card's size on screen must ask for another frame size before its frames are
+/// fetched at it (seconds).
+const SETTLE: f64 = 0.25;
+
+/// Fork (smoothness, 29 Oct 2026): while a zoom or a resize is under way each visible card keeps
+/// the frame size it has (`wanted`'s third field, from its size on screen), so frames aren't
+/// fetched again at every size step it passes; the new size is asked for once it has held for
+/// [`SETTLE`]. Returns how long until the next one settles, if one is waiting.
+pub(crate) fn steady_sides(app: &mut FigApp, wanted: &mut [(NodeId, EcComp, u32, i64)], now: f64) -> Option<f64> {
+    let steady = &mut app.effectcraft.cards.steady;
+    steady.retain(|id, _| wanted.iter().any(|w| w.0 == *id));
+    let mut wake: Option<f64> = None;
+    for w in wanted.iter_mut() {
+        let e = steady.entry(w.0).or_insert((w.2, w.2, now));
+        if w.2 == e.0 {
+            e.1 = w.2;
+            continue;
+        }
+        if w.2 != e.1 {
+            *e = (e.0, w.2, now);
+        }
+        let left = SETTLE - (now - e.2);
+        if left <= 0.0 || !left.is_finite() {
+            e.0 = w.2;
+        } else {
+            w.2 = e.0;
+            wake = Some(wake.map_or(left, |x: f64| x.min(left)));
+        }
+    }
+    wake
 }
 
 /// The frames a card plays over comp seconds `range`, every `step`-th, as many as the budget

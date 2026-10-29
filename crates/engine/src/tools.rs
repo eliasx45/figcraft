@@ -1329,6 +1329,7 @@ impl Session {
                     return Ok(());
                 }
                 let mut targets = Targets::gather(&doc, page, &ids);
+                self.card_snaps(&doc, &ids, &mut targets);
                 // A copy dragged out with Alt snaps to the layers it came from too (they stay put).
                 if ev.alt
                     && let Some(b) = targets.moving
@@ -1353,6 +1354,33 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    /// Fork: an EffectCraft card moves as the whole of it (its panels, [`Session::snap_extras`])
+    /// and snaps to the other cards' panels and to the visible canvas's edges and centre.
+    fn card_snaps(&self, doc: &Document, ids: &[NodeId], targets: &mut Targets) {
+        if self.snap_extras.is_empty() {
+            return;
+        }
+        let mut own: Option<Rect> = None;
+        for (owner, r) in &self.snap_extras {
+            if ids.contains(owner) {
+                own = Some(own.map_or(*r, |o| o.union(*r)));
+            } else {
+                targets.add_box(*r);
+            }
+        }
+        if ids.iter().any(|id| doc.node(*id).is_some_and(|n| n.effectcraft.is_some())) {
+            targets.snap_box = targets.moving.map(|m| own.map_or(m, |o| m.union(o)));
+            if let Ok(ds) = self.ds() {
+                let v = &ds.view;
+                let (hw, hh) = (v.vw / 2.0 / v.zoom, v.vh / 2.0 / v.zoom);
+                let view = Rect::new(v.cx - hw, v.cy - hh, v.cx + hw, v.cy + hh);
+                if v.zoom > 0.0 && v.vw > 1.0 && v.vh > 1.0 && view.is_finite() {
+                    targets.add_view(view);
+                }
+            }
+        }
     }
 
     fn drag(&mut self, ev: &PointerEvent) -> Result<()> {

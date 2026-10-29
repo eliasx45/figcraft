@@ -299,3 +299,59 @@ fn the_lift_eases_out_and_lands() {
     assert!(step_lift(5.0, f32::INFINITY, dt) <= 5.0);
     assert_eq!(step_lift(5.0, -3.0, 10.0), 0.0);
 }
+
+/// A picture edge resizes the picture with its comp's aspect, holding the opposite side, and
+/// never below the least width.
+#[test]
+fn picture_edges_keep_the_aspect_and_hold_the_opposite_side() {
+    let g = geom(PRect::new(100.0, 100.0, 580.0, 370.0), Size::default(), true, 0);
+    let c = g.card;
+    let right = Edge::PicRight.picture(&g, c.x1 + 480.0, 0.0).unwrap();
+    assert_eq!((right.x0, right.y0), (c.x0, c.y0), "top left held");
+    assert!((right.width() - 960.0).abs() < 1e-9 && (right.height() - 540.0).abs() < 1e-9);
+    let top = Edge::Top.picture(&g, 0.0, c.y0 - 270.0).unwrap();
+    assert_eq!((top.x0, top.y1), (c.x0, c.y1), "bottom left held");
+    assert!((top.height() - 540.0).abs() < 1e-9 && (top.width() - 960.0).abs() < 1e-9);
+    let tl = Edge::PicTopLeft.picture(&g, g.fx.unwrap().x0 - 480.0, c.y0).unwrap();
+    assert_eq!((tl.x1, tl.y1), (c.x1, c.y1), "bottom right held");
+    assert!((tl.width() / tl.height() - 480.0 / 270.0).abs() < 1e-9);
+    let tiny = Edge::PicTopRight.picture(&g, c.x0 + 1.0, c.y1 - 1.0).unwrap();
+    assert!(tiny.width() >= MIN_PICTURE * g.k - 1e-9);
+    assert!(Edge::Right.picture(&g, 0.0, 0.0).is_none(), "the Timeline's edges size the Timeline");
+    assert!(Edge::PicRight.picture(&g, f64::NAN, 0.0).is_none());
+}
+
+/// Resizing the picture freezes the panel scale: the panels keep their size round a bigger
+/// picture (laid out again, not scaled), and the room follows.
+#[test]
+fn a_resized_picture_keeps_its_panels_size() {
+    let mut s = figcraft_engine::Session::new();
+    let card = place(&mut s, 0.0, 0.0);
+    let page = s.ds().unwrap().page;
+    let mut d = s.doc().unwrap().clone();
+    let before = geom_of(&d, card, true, 0).unwrap();
+    let pic = Edge::PicRight.picture(&before, before.card.x1 + before.card.width(), 0.0).unwrap();
+    resize_picture(&mut d, page, card, pic, before.k, &[]).unwrap();
+    let after = geom_of(&d, card, true, 0).unwrap();
+    assert_eq!(d.world_bounds(card).unwrap(), pic);
+    assert_eq!(after.k, before.k, "frozen");
+    assert_eq!(after.strip.height(), before.strip.height(), "the Timeline's height is kept");
+    assert_eq!(after.fx.unwrap().width(), before.fx.unwrap().width(), "so is Effect Controls' width");
+    assert_eq!(after.fx.unwrap().height(), pic.height(), "Effect Controls stay as tall as the picture");
+    assert!(after.strip.y0 > pic.y1, "the Timeline moves down under it");
+    assert!(resize_picture(&mut d, page, card, PRect::new(0.0, 0.0, f64::NAN, 1.0), before.k, &[]).is_none());
+}
+
+/// The picture's top edge, right edge and top corners have zones; the corners win.
+#[test]
+fn the_pictures_edges_are_grabbed() {
+    let pic = Rect::from_min_max(pos2(300.0, 100.0), pos2(700.0, 325.0));
+    let fx = Some(Rect::from_min_max(pos2(100.0, 100.0), pos2(292.0, 325.0)));
+    assert_eq!(picture_edge_at(pic, fx, pos2(700.0, 100.0)), Some(Edge::PicTopRight));
+    assert_eq!(picture_edge_at(pic, fx, pos2(102.0, 98.0)), Some(Edge::PicTopLeft));
+    assert_eq!(picture_edge_at(pic, fx, pos2(200.0, 103.0)), Some(Edge::Top), "across Effect Controls");
+    assert_eq!(picture_edge_at(pic, fx, pos2(500.0, 90.0)), None, "the title row above keeps its clicks");
+    assert_eq!(picture_edge_at(pic, fx, pos2(705.0, 200.0)), Some(Edge::PicRight));
+    assert_eq!(picture_edge_at(pic, fx, pos2(500.0, 200.0)), None, "the picture's own");
+    assert!(picture_zones(pic, fx).iter().any(|r| r.contains(pos2(705.0, 200.0))));
+}

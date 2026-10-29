@@ -399,3 +399,16 @@ fn a_cards_own_resolution_wins_and_is_kept_on_the_card() {
     u.frame(vec![]);
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// Filling the view centres the box and zooms it to fit (a margin kept, at most 8×).
+#[test]
+fn a_card_fills_the_view() {
+    let r = figcraft_geom::Rect::new(0.0, 0.0, 2000.0, 1000.0);
+    let (cx, cy, z) = super::view_to_fill((1032.0, 1032.0), r).unwrap();
+    assert_eq!((cx, cy), (1000.0, 500.0));
+    assert!((z - 0.5).abs() < 1e-9, "{z}");
+    let (_, _, big) = super::view_to_fill((1032.0, 1032.0), figcraft_geom::Rect::new(0.0, 0.0, 1.0, 1.0)).unwrap();
+    assert_eq!(big, 8.0);
+    assert!(super::view_to_fill((10.0, 10.0), r).is_none());
+    assert!(super::view_to_fill((1000.0, 1000.0), figcraft_geom::Rect::new(0.0, 0.0, f64::NAN, 1.0)).is_none());
+}

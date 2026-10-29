@@ -821,6 +821,10 @@ pub struct Session {
     pub video: video::Transport,
     /// Fork: the MAIN board's session state: its EffectCraft host, review marks, events.
     pub ecboard: ecboard::State,
+    /// Fork: boxes the interface draws round nodes on the active page (an EffectCraft card's
+    /// Timeline, Effect Controls and viewer bar), page units, with the node each belongs to: a
+    /// Move of that node snaps as the whole of it, other moves snap to them.
+    pub snap_extras: Vec<(NodeId, figcraft_geom::Rect)>,
 }
 
 impl Default for Session {
@@ -873,6 +877,7 @@ impl Session {
             effectcraft: effectcraft::Transport::default(),
             video: video::Transport::default(),
             ecboard: ecboard::State::default(),
+            snap_extras: Vec::new(),
         }
     }
 

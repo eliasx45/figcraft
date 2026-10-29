@@ -1285,8 +1285,21 @@ impl FigApp {
         let Ok(ds) = self.session.ds() else { return };
         let doc = ds.doc.clone();
         let ids = cards(&doc, ds.page);
+        // Fork: the cards' panels snap and are snapped to as part of their cards (the engine's
+        // Move; the Vec is kept, not reallocated each frame).
+        self.session.snap_extras.clear();
         if ids.is_empty() {
             return;
+        }
+        #[cfg(feature = "effectcraft-inproc")]
+        {
+            let open = self.effectcraft.panel.as_ref().filter(|p| p.open).map(|p| p.card);
+            for id in &ids {
+                let bars = self.effectcraft.strips.peek_bars(&doc, *id);
+                if let Some(g) = strips::geom_of(&doc, *id, open == Some(*id), bars) {
+                    self.session.snap_extras.push((*id, g.whole()));
+                }
+            }
         }
         // Fork: the closed strips' layer bars.
         #[cfg(feature = "effectcraft-inproc")]
@@ -1337,6 +1350,10 @@ impl FigApp {
             wanted.push((id, c.clone(), side_for(pic.width().max(pic.height()) * ppp, c), frame_at(c, t)));
         }
         // Fork: the comp viewer's / Space preview's resolution; a caching card's range.
+        #[cfg(feature = "effectcraft-inproc")]
+        if let Some(wait) = cards::steady_sides(self, &mut wanted, now) {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait.max(0.01)));
+        }
         #[cfg(feature = "effectcraft-inproc")]
         cards::shape_wanted(self, &mut wanted);
         // (Frames in flight wake the canvas when they land, and REPOLL asks again: no frame loop
@@ -1692,6 +1709,8 @@ impl FigApp {
         };
         let mut close = false;
         let mut save = false;
+        // The header double-clicked: the card fills the view (again: back).
+        let mut fill = false;
         // The magnification picked in the viewer bar under the card (`Some(None)`: Fit).
         let mut magnification: Option<Option<f32>> = None;
         let mut shown_mag = 0.0_f32;
@@ -1721,7 +1740,13 @@ impl FigApp {
             // panels under them (which sit the frame out).
             let (s_strip, s_fx) = (xf * strip, fx.map(|f| xf * f));
             let hot = strips::edges_input(self, ctx, p.card, &g, s_strip, s_fx);
-            zones = strips::zones(s_strip, s_fx).into_iter().map(|r| r.intersect(canvas)).filter(|r| r.is_positive()).collect();
+            let s_pic = strips::on_screen(self, g.card);
+            zones = strips::zones(s_strip, s_fx)
+                .into_iter()
+                .chain(strips::picture_zones(s_pic, s_fx))
+                .map(|r| r.intersect(canvas))
+                .filter(|r| r.is_positive())
+                .collect();
             // The canvas toolbar is drawn over the Timeline: the pointer on it is the toolbar's.
             let bar = crate::toolbar::rects(ctx);
             let on_toolbar = ctx.input(|i| {
@@ -1759,6 +1784,8 @@ impl FigApp {
                     }
                     let head = head.translate(vec2(0.0, -up));
                     painter.hline(head.x_range(), head.max.y, Stroke::new(1.0, t.border));
+                    // Under the header's buttons: a double-click on its empty part.
+                    fill = ui.interact(head, id.with("head_fill"), egui::Sense::click()).double_clicked();
                     let bar = egui::UiBuilder::new().max_rect(head.shrink2(vec2(6.0, 1.0))).layout(egui::Layout::left_to_right(egui::Align::Center));
                     ui.scope_builder(bar, |ui| {
                         ui.label("▾");
@@ -1788,7 +1815,12 @@ impl FigApp {
             if let Some(edge) = hot {
                 ctx.set_cursor_icon(edge.cursor());
                 let layer = egui::LayerId::new(egui::Order::Foreground, id.with("edges"));
-                strips::draw_edge(&ctx.layer_painter(layer).with_clip_rect(canvas), s_strip, s_fx, edge);
+                let painter = ctx.layer_painter(layer).with_clip_rect(canvas);
+                strips::draw_edge(&painter, s_strip, s_fx, edge);
+                strips::draw_picture_edge(&painter, s_pic, s_fx, edge);
+            }
+            if fill {
+                cards::fill_toggle(self, p.card);
             }
         }
         // The Now graphs shelf right of the paused card, and its objects' outlines on the picture:

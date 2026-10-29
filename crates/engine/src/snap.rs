@@ -51,6 +51,9 @@ pub struct Targets {
     pub space: Affine,
     /// The moving layers' box in snap space when gathered.
     pub moving: Option<Rect>,
+    /// Fork: the box that snaps when it isn't `moving` (an EffectCraft card with its panels);
+    /// pixel rounding stays `moving`'s.
+    pub snap_box: Option<Rect>,
 }
 
 /// A gap along a row: from, to, and where across it is drawn.
@@ -138,6 +141,16 @@ impl Targets {
         self.boxes.push(r);
     }
 
+    /// Fork: the edges and centre lines of the visible canvas `view` (page units), across it.
+    pub fn add_view(&mut self, view: Rect) {
+        for x in [view.x0, view.center().x, view.x1] {
+            self.xs.push((x, view.y0, view.y1));
+        }
+        for y in [view.y0, view.center().y, view.y1] {
+            self.ys.push((y, view.x0, view.x1));
+        }
+    }
+
     /// A point to snap onto (a vector point, a segment midpoint): lines through it on both axes,
     /// and a marker when a moving point lands on it.
     pub fn add_point(&mut self, p: Point) {
@@ -159,7 +172,7 @@ impl Targets {
     /// vector) and the guides to draw. Besides lines, the box snaps to equal spacing with the
     /// layers beside it (whichever is nearer on each axis), and equal gaps show labelled.
     pub fn snap_move(&self, d: Vec2, threshold: f64) -> (Vec2, Vec<Guide>) {
-        let Some(b) = self.moving else { return (Vec2::ZERO, Vec::new()) };
+        let Some(b) = self.snap_box.or(self.moving) else { return (Vec2::ZERO, Vec::new()) };
         let r = b + self.to_space_vec(d);
         let (xs, ys) = rect_spans(r);
         let (mut dx, mut dy, _) = self.snap_spans(&xs, &ys, threshold);
