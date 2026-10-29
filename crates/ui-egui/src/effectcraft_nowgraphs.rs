@@ -913,16 +913,19 @@ fn card(ui: &mut egui::Ui, ctx: &egui::Context, l: &Listing, n: usize, g: &Graph
     );
     painter.text(chip.right_center() - vec2(10.0, 0.0), egui::Align2::CENTER_CENTER, "▾", FontId::proportional(9.5), t.text_secondary);
     out.widgets.push((chip_id, chip));
+    // EffectCraft's menu rows (a check mark, blue under the pointer, never FigCraft's selection
+    // green), drawn with the canvas zoom but readable, on the chip at every zoom.
+    let width = effectcraft_ui_egui::widgets::menu_check_width(ui, l.curves.iter().map(|c| c.name.clone()), 150.0);
     egui::Popup::menu(&cr).show(|ui| {
         for c in &l.curves {
             let on = g.curve.as_deref() == Some(c.id.as_str()) || (c.id == "linear" && name == "Linear");
-            let text = if on { format!("✓ {}", c.name) } else { c.name.clone() };
-            if ui.button(text).clicked() {
+            if effectcraft_ui_egui::widgets::menu_check(ui, on, &c.name, width).clicked() {
                 out.pick = Some(c.id.clone());
                 ui.close();
             }
         }
     });
+    effectcraft_ui_egui::layer_pointer::scale_egui_popup(&cr);
     // "Layer · Prop": the layer in the text colour, the property quieter.
     let label = Rect::from_min_max(pos2(thumb.max.x + 8.0, top.min.y), pos2(chip.min.x - 8.0, top.max.y));
     let lp = painter.with_clip_rect(label.intersect(cc.clip));
