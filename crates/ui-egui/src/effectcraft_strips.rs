@@ -556,6 +556,62 @@ pub(crate) fn zones(strip: Rect, fx: Option<Rect>) -> Vec<Rect> {
     out
 }
 
+/// The room left between the Timeline's header + Quick row and the floating toolbar above them,
+/// in screen points.
+pub(crate) const LIFT_GAP: f32 = 8.0;
+
+/// How far up (screen points) the open Timeline's top band `band` (its header and Quick row, on
+/// screen) must go to clear the canvas toolbar `bar` (its rects on screen), 0 when no toolbar
+/// covers it (Elias, 29 Oct 2026: the toolbar hid "Fast In, Caption glow … + pin" and "live in
+/// EffectCraft" at 77 %+). The toolbar never moves.
+pub(crate) fn lift_over(band: Rect, bar: &[Rect]) -> f32 {
+    if !band.is_finite() || !band.is_positive() {
+        return 0.0;
+    }
+    bar.iter()
+        .filter(|r| r.is_finite() && r.min.x < band.max.x && band.min.x < r.max.x)
+        .filter(|r| band.max.y > r.min.y - LIFT_GAP && band.min.y < r.max.y)
+        .map(|r| band.max.y - (r.min.y - LIFT_GAP))
+        .fold(0.0, f32::max)
+}
+
+/// How quickly a lift settles: about 95 % of the way in 190 ms, easing out.
+const LIFT_RATE: f32 = 16.0;
+
+/// The lift shown this frame, gliding from last frame's toward `target` (screen points): an
+/// ease-out that also follows a target moving with the canvas, never a jump.
+pub(crate) fn ease_lift(ctx: &egui::Context, id: egui::Id, target: f32) -> f32 {
+    let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
+    let was: f32 = ctx.data(|d| d.get_temp(id)).unwrap_or(0.0);
+    let now = step_lift(was, target, dt);
+    ctx.data_mut(|d| d.insert_temp(id, now));
+    if now != target {
+        ctx.request_repaint();
+    }
+    now
+}
+
+/// One frame (`dt` seconds) of [`ease_lift`] from `was` toward `target`; within a quarter point
+/// it lands.
+pub(crate) fn step_lift(was: f32, target: f32, dt: f32) -> f32 {
+    let target = if target.is_finite() { target.max(0.0) } else { 0.0 };
+    let was = if was.is_finite() { was } else { target };
+    let now = was + (target - was) * (1.0 - (-LIFT_RATE * dt.max(0.0)).exp());
+    if (now - target).abs() < 0.25 { target } else { now }
+}
+
+/// The lifted band's backdrop (panel rect `band`, in the panel's coordinates): the panel colour,
+/// its border and a soft shadow that fades in with the lift (`lifted`, screen points), so it reads
+/// as floating above the card while it is off its slot.
+pub(crate) fn draw_lifted_band(painter: &egui::Painter, band: Rect, lifted: f32, t: &crate::theme::Tokens) {
+    let a = (lifted / 12.0).clamp(0.0, 1.0);
+    let radius = CornerRadius::same(4);
+    let shadow = egui::epaint::Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha((110.0 * a) as u8) };
+    painter.add(shadow.as_shape(band, radius));
+    painter.rect_filled(band, radius, t.panel);
+    painter.rect_stroke(band, radius, Stroke::new(1.0, t.border), egui::StrokeKind::Outside);
+}
+
 /// Draw edge `edge`'s affordance (hovered or dragged): an accent line along it and, at a corner,
 /// a grip mark. `strip`, `fx`: screen rectangles.
 pub(crate) fn draw_edge(painter: &egui::Painter, strip: Rect, fx: Option<Rect>, edge: Edge) {

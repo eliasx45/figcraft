@@ -1729,6 +1729,22 @@ impl FigApp {
                 on(i.pointer.hover_pos()) && (!i.pointer.any_down() || on(i.pointer.press_origin()))
             });
             let interactable = !self.canvas.space_pan && !zooming && hot.is_none() && !on_toolbar;
+            // The header and the Quick row glide up above the floating toolbar while it would
+            // cover them, and back down when there's room (their slots stay where they are).
+            let head = Rect::from_min_size(strip.min, vec2(strip.width(), strips::HEADER));
+            let body = Rect::from_min_max(pos2(strip.min.x, head.max.y + 1.0), strip.max);
+            let quick = effectcraft_ui_egui::panels::quick_row::shown(&p.host, body);
+            let band = Rect::from_min_max(strip.min, pos2(strip.max.x, if quick { body.min.y + effectcraft_ui_egui::panels::quick_row::ROW_H } else { head.max.y }));
+            let target = strips::lift_over(xf * band, &bar);
+            let lifted = strips::ease_lift(ctx, id.with("lift"), target);
+            let up = lifted / xf.scaling;
+            let scope = effectcraft_ui_egui::panels::timeline::TimelineHost::id_scope(&p.host);
+            effectcraft_ui_egui::panels::quick_row::set_lift(ctx, scope, up);
+            let band_up = band.translate(vec2(0.0, -up));
+            let whole = whole.union(band_up);
+            if lifted > 0.5 {
+                screen.extend(visible(band_up));
+            }
             egui::Area::new(id).order(egui::Order::Middle).fixed_pos(whole.min).constrain(false).movable(false).interactable(interactable).show(
                 ctx,
                 |ui| {
@@ -1738,7 +1754,10 @@ impl FigApp {
                         painter.rect_filled(r, CornerRadius::same(4), t.panel);
                         painter.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, t.border), egui::StrokeKind::Outside);
                     }
-                    let head = Rect::from_min_size(strip.min, vec2(strip.width(), strips::HEADER));
+                    if lifted > 0.5 {
+                        strips::draw_lifted_band(&painter, band_up, lifted, &t);
+                    }
+                    let head = head.translate(vec2(0.0, -up));
                     painter.hline(head.x_range(), head.max.y, Stroke::new(1.0, t.border));
                     let bar = egui::UiBuilder::new().max_rect(head.shrink2(vec2(6.0, 1.0))).layout(egui::Layout::left_to_right(egui::Align::Center));
                     ui.scope_builder(bar, |ui| {
@@ -1758,7 +1777,6 @@ impl FigApp {
                             close = ui.button("×").on_hover_text("Close the Timeline").clicked();
                         });
                     });
-                    let body = Rect::from_min_max(pos2(strip.min.x, head.max.y + 1.0), strip.max);
                     p.host.show(ui, body, fx);
                     if let Some(foot) = footer {
                         magnification = viewer::viewer_bar(ui, &mut p.host, foot, shown);

@@ -248,3 +248,54 @@ fn each_edge_sizes_its_own_panel() {
     let c = Edge::Corner.size(&g, g.strip.x0 + 900.0, g.strip.y0 + 300.0);
     assert_eq!((c.width, c.height, c.fx), (Some(900.0), Some(300.0), None));
 }
+
+/// The floating toolbar over the Timeline's header + Quick row lifts them just clear of it (with
+/// a gap); a band beside, above or below the toolbar stays put; junk lifts nothing.
+#[test]
+fn the_header_and_quick_row_lift_only_while_the_toolbar_covers_them() {
+    let bar = [Rect::from_min_max(pos2(400.0, 900.0), pos2(900.0, 950.0))];
+    // The band (header 22 + Quick row 28 at 77 %) under the toolbar: up to 8 above its top.
+    let band = Rect::from_min_size(pos2(200.0, 910.0), vec2(1200.0, 50.0 * 0.77));
+    let up = lift_over(band, &bar);
+    assert!((band.max.y - up - (900.0 - LIFT_GAP)).abs() < 1e-3, "{up}");
+    // Clear of it: above with room, beside it, below it.
+    assert_eq!(lift_over(band.translate(vec2(0.0, -200.0)), &bar), 0.0);
+    assert_eq!(lift_over(band.translate(vec2(1300.0, 0.0)), &bar), 0.0);
+    assert_eq!(lift_over(band.translate(vec2(0.0, 60.0)), &bar), 0.0);
+    // Just touching the gap: lifted by the overlap only.
+    let near = Rect::from_min_max(pos2(200.0, 850.0), pos2(1400.0, 895.0));
+    assert!((lift_over(near, &bar) - 3.0).abs() < 1e-3);
+    assert_eq!(lift_over(band, &[]), 0.0, "no toolbar (chrome hidden)");
+    assert_eq!(lift_over(Rect::NOTHING, &bar), 0.0);
+    assert_eq!(lift_over(Rect::from_min_max(pos2(f32::NAN, 0.0), pos2(1.0, 1.0)), &bar), 0.0);
+}
+
+/// The lift glides: it eases out toward its target (most of the way in ~190 ms at 60 fps, never
+/// past it), lands within a quarter point, and back down the same way; junk never sticks.
+#[test]
+fn the_lift_eases_out_and_lands() {
+    let dt = 1.0 / 60.0;
+    let mut l = 0.0;
+    let mut steps = vec![];
+    for _ in 0..12 {
+        l = step_lift(l, 40.0, dt);
+        steps.push(l);
+    }
+    assert!(steps.windows(2).all(|w| w[1] >= w[0] && w[1] <= 40.0), "monotone, never past: {steps:?}");
+    assert!(steps[0] > 0.0 && steps[0] < 15.0, "a glide, not a jump: {}", steps[0]);
+    assert!(l > 38.0, "~95 % there after 200 ms: {l}");
+    // Eases out: each step is smaller than the one before.
+    let d: Vec<f32> = std::iter::once(steps[0]).chain(steps.windows(2).map(|w| w[1] - w[0])).collect();
+    assert!(d.windows(2).all(|w| w[1] <= w[0] + 1e-4), "{d:?}");
+    for _ in 0..60 {
+        l = step_lift(l, 40.0, dt);
+    }
+    assert_eq!(l, 40.0, "lands");
+    for _ in 0..90 {
+        l = step_lift(l, 0.0, dt);
+    }
+    assert_eq!(l, 0.0, "and back down");
+    assert_eq!(step_lift(f32::NAN, 10.0, dt), 10.0);
+    assert!(step_lift(5.0, f32::INFINITY, dt) <= 5.0);
+    assert_eq!(step_lift(5.0, -3.0, 10.0), 0.0);
+}
