@@ -1,6 +1,6 @@
 //! What the canvas asks of its platform: file dialogs, the clipboard, links. FigCraft's own
 //! preferences are read (theme, keymap, language) but never written: the standalone FigCraft
-//! owns them.
+//! owns them. The few the embed keeps itself (the toolbar shown or hidden) go to its own file.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -28,10 +28,38 @@ fn config_dir() -> Option<PathBuf> {
     base.map(|b| b.join("FigCraft"))
 }
 
-/// The person's FigCraft preferences (`state.json`'s `prefs`), read only.
+/// The person's FigCraft preferences (`state.json`'s `prefs`), read only, with the embed's own
+/// kept ones over them.
 pub(crate) fn read_prefs() -> Option<figcraft_engine::Prefs> {
-    let text = std::fs::read_to_string(config_dir()?.join("state.json")).ok()?;
-    prefs_of(&text)
+    let dir = config_dir()?;
+    let mut prefs = std::fs::read_to_string(dir.join("state.json")).ok().and_then(|t| prefs_of(&t)).unwrap_or_default();
+    if let Ok(text) = std::fs::read_to_string(dir.join(EMBED_PREFS)) {
+        kept_over(&mut prefs, &text);
+    }
+    Some(prefs)
+}
+
+/// The embed's own preferences file, next to FigCraft's `state.json`.
+const EMBED_PREFS: &str = "embed.json";
+
+/// The View toggles the embed keeps itself (FigCraft's are read only).
+const EMBED_KEPT: &[&str] = &[figcraft_engine::cmd::view::TOOLBAR];
+
+/// `text` (the embed's file: `{"view": {id: bool}}`) over `prefs`; anything else in it is ignored.
+pub(crate) fn kept_over(prefs: &mut figcraft_engine::Prefs, text: &str) {
+    let Ok(state) = serde_json::from_str::<Value>(text) else { return };
+    for id in EMBED_KEPT {
+        if let Some(on) = state.get("view").and_then(|v| v.get(*id)).and_then(Value::as_bool) {
+            prefs.view.insert((*id).to_string(), on);
+        }
+    }
+}
+
+/// The embed's kept preferences as its file holds them.
+pub(crate) fn kept_of(prefs: &figcraft_engine::Prefs) -> Value {
+    let view: serde_json::Map<String, Value> =
+        EMBED_KEPT.iter().filter_map(|id| prefs.view.get(*id).map(|on| ((*id).to_string(), Value::Bool(*on)))).collect();
+    serde_json::json!({ "view": view })
 }
 
 pub(crate) fn prefs_of(text: &str) -> Option<figcraft_engine::Prefs> {
@@ -87,6 +115,15 @@ impl Services for EmbedServices {
             return None;
         }
         Some((w, h, img.bytes.into_owned()))
+    }
+    fn save_prefs(&mut self, prefs: &figcraft_engine::Prefs) {
+        let Some(dir) = config_dir() else { return };
+        let (path, tmp) = (dir.join(EMBED_PREFS), dir.join(format!("{EMBED_PREFS}.tmp")));
+        let text = kept_of(prefs).to_string();
+        // Written beside and renamed over, so a crash never leaves half a file.
+        if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&tmp, text)).and_then(|()| std::fs::rename(&tmp, &path)) {
+            log::warn!("embed preferences: {}: {e}", path.display());
+        }
     }
     fn open_url(&mut self, url: &str) {
         URLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(url.to_string());

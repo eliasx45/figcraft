@@ -134,6 +134,12 @@ fn remembered(ui: &Ui, key: &str, default: ToolId) -> ToolId {
 pub fn show(app: &mut FigApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     forget(ui.ctx());
+    keep_shown(app, ui.ctx());
+    // Fork: closed with its ×: nothing until View ▸ Panels ▸ Toolbar (or the canvas menu) shows it.
+    if !figcraft_engine::cmd::view::toolbar_shown(&app.session.prefs) {
+        app.ui.actions_rect = None;
+        return;
+    }
     let canvas = app.canvas.rect;
     app.ui.actions_rect = None;
     // A file you can't edit now (view only, or on its way to a server): moving around only.
@@ -153,6 +159,44 @@ pub fn show(app: &mut FigApp, ui: &mut Ui) {
     }
     let board = app.session.doc().is_ok_and(figcraft_engine::board::is_board);
     main_toolbar(app, ui, canvas, &t, board);
+}
+
+/// Fork: the preferences are written once the toolbar is shown or hidden (its ×, the menus, the
+/// Actions palette or the control channel), so the choice outlives the app and its rebuilds.
+fn keep_shown(app: &mut FigApp, ctx: &egui::Context) {
+    let id = egui::Id::new("canvas_toolbar_shown");
+    let shown = figcraft_engine::cmd::view::toolbar_shown(&app.session.prefs);
+    let last = ctx.data_mut(|d| {
+        let last = d.get_temp::<bool>(id);
+        d.insert_temp(id, shown);
+        last
+    });
+    if last.is_some_and(|l| l != shown) {
+        app.services.save_prefs(&app.session.prefs);
+    }
+}
+
+/// Fork: the × at the pill's right end (`x`, its middle `cy`): hides the toolbar until it is shown
+/// again.
+const CLOSE_CELL: f32 = 22.0;
+
+fn close_button(app: &mut FigApp, ui: &mut Ui, x: f32, cy: f32, t: &Tokens) {
+    let r = Rect::from_center_size(pos2(x + CLOSE_CELL / 2.0, cy), vec2(CLOSE_CELL, CLOSE_CELL));
+    let resp = ui.interact(r, ui.id().with("close_toolbar"), Sense::click()).tip(tr("Hide toolbar (View ▸ Panels ▸ Toolbar shows it again)"));
+    a11y::button(&resp, tr("Hide toolbar"));
+    if resp.hovered() {
+        ui.painter().rect_filled(r, CornerRadius::same(5), t.hover);
+    }
+    icons::paint(
+        ui.painter(),
+        Rect::from_center_size(r.center(), vec2(CARET, CARET)),
+        Icon::Close,
+        if resp.hovered() { t.icon } else { t.icon_secondary },
+    );
+    if resp.clicked() {
+        app.ui.tool_flyout = None;
+        app.run("view.toolbar", json!({"on": false}));
+    }
 }
 
 /// Fork: the toolbar's layer, over the canvas and the EffectCraft Timeline drawn on it.
@@ -191,7 +235,8 @@ fn main_width(groups: &[Group], board: bool) -> f32 {
     let (cell, gap) = (TOOL_CELL, 4.0);
     let carets = groups.iter().filter(|g| g.has_flyout()).count() as f32 * DROPDOWN_W;
     let end = if board { cell + 16.0 } else { 4.0 * 34.0 + 12.0 };
-    groups.len() as f32 * (cell + gap) + carets + 2.0 * (cell + gap) + 16.0 + end
+    // Fork: and the × that hides it.
+    groups.len() as f32 * (cell + gap) + carets + 2.0 * (cell + gap) + 16.0 + end + CLOSE_CELL + 6.0
 }
 
 /// The main toolbar pill: the tool groups with their flyouts, Resources and Actions, then the
@@ -217,6 +262,7 @@ fn main_toolbar(app: &mut FigApp, ui: &mut Ui, canvas: Rect, t: &Tokens, board: 
     } else {
         mode_switcher(app, ui, x, cy, t);
     }
+    close_button(app, ui, rect.max.x - 8.0 - CLOSE_CELL, cy, t);
     help_button(app, ui, canvas, t);
 }
 

@@ -990,6 +990,10 @@ pub fn popups(app: &mut FigApp, ctx: &egui::Context) {
                         (tr("Select all"), "select.all"),
                         ("-", ""),
                         (tr("Show/Hide UI"), "view.toggleUi"),
+                        (
+                            if figcraft_engine::cmd::view::toolbar_shown(&app.session.prefs) { tr("Hide toolbar") } else { tr("Show toolbar") },
+                            "view.toolbar",
+                        ),
                         (tr("Zoom to fit"), "view.zoomFit"),
                         (tr("Rulers"), "view.rulers"),
                         (tr("Pixel grid"), "view.pixelGrid"),

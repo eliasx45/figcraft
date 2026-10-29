@@ -771,3 +771,19 @@ fn view_toggles_are_kept_for_the_next_launch() {
     }
     assert!(!view.outlines && !view.outlines_selection && !view.proof_srgb, "{view:?}");
 }
+
+#[test]
+fn the_toolbar_closed_stays_closed_for_the_next_launch() {
+    let mut s = Session::new();
+    assert_eq!(toolbar_checked(&s), Some(true), "shown by default");
+    assert_eq!(ex(&mut s, "view.toolbar", json!({"on": false})), json!({"on": false}), "its × hides it");
+    let saved = serde_json::to_value(&s.prefs).unwrap();
+    let mut next = Session::empty();
+    next.prefs = serde_json::from_value(saved).unwrap();
+    assert_eq!(toolbar_checked(&next), Some(false), "still hidden after a restart");
+    assert_eq!(ex(&mut next, "view.toolbar", json!({})), json!({"on": true}), "View ▸ Panels ▸ Toolbar shows it again");
+}
+
+fn toolbar_checked(s: &Session) -> Option<bool> {
+    crate::cmd::view::checked(s, "view.toolbar")
+}

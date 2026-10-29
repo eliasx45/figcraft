@@ -110,6 +110,20 @@ fn prefs_are_read_from_figcrafts_state_file() {
 }
 
 #[test]
+fn the_embed_keeps_the_toolbar_choice_in_its_own_file() {
+    let mut prefs = figcraft_engine::Prefs::default();
+    prefs.view.insert("view.toolbar".into(), false);
+    prefs.view.insert("view.rulers".into(), true);
+    let text = crate::services::kept_of(&prefs).to_string();
+    assert_eq!(text, r#"{"view":{"view.toolbar":false}}"#);
+    let mut read = figcraft_engine::Prefs::default();
+    crate::services::kept_over(&mut read, &text);
+    assert!(!figcraft_engine::cmd::view::toolbar_shown(&read));
+    crate::services::kept_over(&mut read, "not json");
+    assert!(!figcraft_engine::cmd::view::toolbar_shown(&read));
+}
+
+#[test]
 fn sizes_and_scales_are_clamped() {
     assert_eq!(crate::clamp_size([0, 99_999]), [1, 16384]);
     assert_eq!(crate::clamp_ppp(f32::NAN, 2.0), 2.0);

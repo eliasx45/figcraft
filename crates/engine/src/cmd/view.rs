@@ -66,11 +66,30 @@ pub(crate) fn apply_kept(prefs: &crate::Prefs, v: &mut ViewState) {
 /// Whether the View menu's toggle `id` is on (the menus show a check mark); `None` for a command
 /// that isn't one.
 pub fn checked(s: &Session, id: &str) -> Option<bool> {
+    if id == TOOLBAR {
+        return Some(toolbar_shown(&s.prefs));
+    }
     let mut v = s.ds().ok()?.view.clone();
     if id == "view.pixelPreview" {
         return Some(v.pixel_preview);
     }
     TOGGLES.iter().find(|(k, ..)| *k == id).map(|(_, f, _)| *f(&mut v))
+}
+
+/// Fork: the floating toolbar's command, and its key in the preferences' View toggles.
+pub const TOOLBAR: &str = "view.toolbar";
+
+/// Fork: whether the floating toolbar is shown (its × hides it; kept in the preferences, so it
+/// stays hidden across restarts until shown again).
+pub fn toolbar_shown(prefs: &crate::Prefs) -> bool {
+    prefs.view.get(TOOLBAR).copied().unwrap_or(true)
+}
+
+/// Fork: `view.toolbar`: shows or hides the floating toolbar, for every file.
+fn toolbar(s: &mut Session, p: &Value) -> Result<Value> {
+    let on = boolean(p, "on").unwrap_or(!toolbar_shown(&s.prefs));
+    s.prefs.view.insert(TOOLBAR.to_string(), on);
+    Ok(json!({"on": on}))
 }
 
 /// Pixel preview: toggles, or turns on at a resolution of 1x or 2x.
@@ -303,6 +322,13 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("view.snapGeometry", "Snap to geometry", "{on?}", false, |s, p| toggle(s, p, "view.snapGeometry")),
         spec!("view.snapObjects", "Snap to objects", "{on?}", false, |s, p| toggle(s, p, "view.snapObjects")),
         spec!("view.snapPixel", "Snap to pixel grid", "{on?}", false, |s, p| toggle(s, p, "view.snapPixel")),
+        spec!(
+            "view.toolbar",
+            "Toolbar",
+            "{on?}  the floating toolbar at the bottom of the canvas (its × hides it; kept for next time)",
+            false,
+            toolbar
+        ),
         spec!("view.toggleUi", "Show/Hide UI", "{on?}", false, |s, p| flag(s, p, |v| &mut v.ui_hidden)),
         spec!("view.fullscreen", "Full screen", "{on?}  the window fills the screen (the desktop app; a no-op headless)", false, |s, p| {
             s.request_ui("window.fullscreen", json!({"on": boolean(p, "on")}));
