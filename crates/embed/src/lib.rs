@@ -59,7 +59,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub use board::{BOARD_EXT, CardRef, NodeRef, OtherTabs, board_path};
+pub use board::{BOARD_EXT, CardRef, NodeRef, OtherTabs, RoomReport, board_path};
 pub use eframe::{egui_wgpu, wgpu};
 pub use egui;
 pub use keys::{MacKey, mac_modifiers};
@@ -283,6 +283,32 @@ impl FigEmbedded {
         self.last_selection.clear();
         self.ctx.request_repaint();
         Ok(report)
+    }
+
+    /// Open the control room `room` (a board file of its own, never next to a project) with a
+    /// MAIN board per project in `projects` (each under the last, built when missing), and make
+    /// its cards ask the EffectCraft that holds each project: `hosts` (project, control port),
+    /// as [`FigEmbedded::set_live_hosts`]. Afterwards [`FigEmbedded::project`] is `None` (the room
+    /// is no one project's board) and [`FigEmbedded::board`] is the room.
+    pub fn open_room(&mut self, room: &Path, title: &str, projects: &[String], hosts: &[(String, u16)]) -> Result<RoomReport, String> {
+        set_effectcraft_port(self.effectcraft_port);
+        self.set_live_hosts(hosts);
+        let ctx = self.ctx.clone();
+        let report = with_app(|fig| board::open_room(fig, &ctx, room, title, projects)).ok_or("FigCraft isn't running")??;
+        self.project = None;
+        self.board = Some(room.to_path_buf());
+        self.last_selection.clear();
+        self.ctx.request_repaint();
+        Ok(report)
+    }
+
+    /// The cards of each project in `hosts` ask the EffectCraft on its port (a windowless host
+    /// holding it) for their live frames, sound and precomps, checked first that it holds that
+    /// project; the list replaces the last one (empty: none). The host's own EffectCraft keeps
+    /// its usual route.
+    pub fn set_live_hosts(&mut self, hosts: &[(String, u16)]) {
+        figcraft_ui_egui::effectcraft_ui::set_live_hosts(hosts);
+        self.ctx.request_repaint();
     }
 
     /// The project and board opened last.

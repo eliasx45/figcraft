@@ -80,6 +80,77 @@ pub(crate) fn open(fig: &mut FigApp, ctx: &egui::Context, ecproj: &Path, board: 
     Ok(OpenReport { board: board.to_path_buf(), created, auto_main })
 }
 
+/// Room between two projects' boards in the control room (page units).
+const ROOM_GAP: f64 = 600.0;
+
+/// Show the control room `room` (Ghostex's Editing, several projects at once): the open tab, else
+/// the file, else a new file named `title`; then a MAIN board for each of `projects` not on it yet,
+/// under the last one (`board.autoMain {ecproj, x, y}`, its title naming the project). Boards of
+/// projects no longer named stay (the host removes nothing). The room is a board file of its own:
+/// nothing is written next to, or into, any project.
+pub(crate) fn open_room(fig: &mut FigApp, ctx: &egui::Context, room: &Path, title: &str, projects: &[String]) -> Result<RoomReport, String> {
+    let room_s = room.to_string_lossy().to_string();
+    let mut created = false;
+    if let Some(i) = open_index(fig, room) {
+        fig.session.active = i;
+    } else if room.exists() {
+        exec(fig, ctx, "file.open", json!({"path": room_s}))?;
+        if let Some(i) = open_index(fig, room) {
+            fig.session.active = i;
+        }
+    } else {
+        exec(fig, ctx, "file.new", json!({"name": title}))?;
+        created = true;
+    }
+    fig.ui.home = false;
+    figcraft_ui_egui::effectcraft_ui::install_board_host(fig);
+    let mut added = Vec::new();
+    let mut failed = Vec::new();
+    for project in projects.iter().filter(|p| !p.trim().is_empty()) {
+        let Ok(ds) = fig.session.ds() else { break };
+        let (doc, page) = (&ds.doc, ds.page);
+        if !figcraft_engine::ecboard::read(doc, page, project).cards.is_empty() {
+            continue;
+        }
+        // Under everything on the page, left-aligned with it.
+        let at = page_bounds(doc, page).map(|(x0, _, y1)| (x0, y1 + ROOM_GAP));
+        let mut p = json!({"ecproj": project});
+        if let Some((x, y)) = at {
+            p["x"] = json!(x);
+            p["y"] = json!(y);
+        }
+        match exec(fig, ctx, "board.autoMain", p) {
+            Ok(_) => added.push(project.clone()),
+            Err(e) => {
+                log::warn!("embedded FigCraft: control room board.autoMain {project}: {e}");
+                failed.push((project.clone(), e));
+            }
+        }
+    }
+    if created {
+        exec(fig, ctx, "file.save", json!({"path": room_s}))?;
+    }
+    Ok(RoomReport { room: room.to_path_buf(), created, added, failed })
+}
+
+/// (left, top, bottom) of what is on `page`.
+fn page_bounds(doc: &Document, page: NodeId) -> Option<(f64, f64, f64)> {
+    let p = doc.node(page)?;
+    p.children.iter().filter_map(|c| doc.world_bounds(*c)).reduce(|a, b| a.union(b)).map(|r| (r.x0, r.y0, r.y1))
+}
+
+/// What [`open_room`] did.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoomReport {
+    pub room: PathBuf,
+    /// No room file existed: a new one was made (and saved there).
+    pub created: bool,
+    /// Projects whose board was just built.
+    pub added: Vec<String>,
+    /// Projects whose board couldn't be built, and why.
+    pub failed: Vec<(String, String)>,
+}
+
 fn exec(fig: &mut FigApp, ctx: &egui::Context, command: &str, params: Value) -> Result<Value, String> {
     crate::run_command(fig, ctx, command, &params)
 }

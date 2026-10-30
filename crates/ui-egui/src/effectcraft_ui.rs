@@ -96,6 +96,12 @@ pub(crate) mod play;
 #[path = "effectcraft_nowgraphs.rs"]
 pub(crate) mod nowgraphs;
 
+/// Fork: which EffectCraft holds which project (Ghostex's Editing control room): a card of such
+/// a project asks that EffectCraft for its live frames.
+#[path = "effectcraft_hosts.rs"]
+pub mod hosts;
+pub use hosts::set_live_hosts;
+
 /// Play / explode button radius (screen points).
 const BUTTON: f32 = 10.0;
 /// Texture memory kept for card frames (bytes).
@@ -332,8 +338,9 @@ impl Store {
     }
 }
 
-/// Comp, comp id, start and end (milliseconds).
-type SoundKey = (String, u64, i64, i64);
+/// Comp, comp id, start and end (milliseconds), project (two projects may have a comp of the same
+/// name and id: the control room shows both).
+type SoundKey = (String, u64, i64, i64, String);
 
 enum SoundState {
     Loading,
@@ -352,6 +359,10 @@ pub struct Link {
     revision: u64,
     revision_asked: f64,
     revision_out: bool,
+    /// Fork: the revision of each project another live EffectCraft holds ([`hosts`]), by project
+    /// key: each EffectCraft counts its own.
+    host_revs: HashMap<std::path::PathBuf, u64>,
+    host_revs_out: bool,
     /// Why EffectCraft can't be reached, and since when.
     down: Option<(String, f64)>,
     sounds: HashMap<SoundKey, SoundState>,
@@ -491,6 +502,15 @@ pub(crate) fn wants(s: &Store, f: i64, now: f64, rev: u64, headless: bool) -> bo
 }
 
 impl Link {
+    /// The revision frames of `project` are fresh at: its live host's ([`hosts`]) when another
+    /// EffectCraft holds it, else the app's.
+    pub(crate) fn rev_for(&self, project: &str) -> u64 {
+        match hosts::other_port(project, control_port()) {
+            Some(_) => self.host_revs.get(&key_of(project)).copied().unwrap_or(0),
+            None => self.revision,
+        }
+    }
+
     /// Whether EffectCraft couldn't be reached last time.
     pub fn down(&self) -> Option<&str> {
         self.down.as_ref().map(|(e, _)| e.as_str())
@@ -725,7 +745,7 @@ pub(crate) fn sound_window(c: &EcComp, t: f64) -> (f64, f64) {
 }
 
 fn sound_key(c: &EcComp, w: (f64, f64)) -> SoundKey {
-    (c.comp.clone(), c.comp_id, ms(w.0), ms(w.1))
+    (c.comp.clone(), c.comp_id, ms(w.0), ms(w.1), c.project.clone())
 }
 
 /// The edit time (timeline seconds) the shared playhead is at: the playing card's, else the
@@ -1527,6 +1547,9 @@ impl FigApp {
         }
         // The app has the project open: the panel mirrors its project (edits land there).
         let opened = match io::app_state_now(&key) {
+            // Fork: another live EffectCraft holds it (Ghostex's control room): read-only here,
+            // never saved over the file under that host.
+            _ if hosts::other_port(&c.project, control_port()).is_some() => crate::effectcraft_panel::EcHost::open(&key, &c, true),
             io::AppState::Owns => crate::effectcraft_panel::EcHost::open_mirror_tcp(&key, &c, self.ui_context.clone()),
             state => crate::effectcraft_panel::EcHost::open(&key, &c, state == io::AppState::Unknown),
         };
@@ -1933,7 +1956,13 @@ impl FigApp {
                         None => {
                             self.effectcraft.down = None;
                             self.effectcraft.headless = false;
-                            if revision > self.effectcraft.revision {
+                            // Fork: a live host's revision is its own ([`hosts`]).
+                            if hosts::other_port(&store.project, control_port()).is_some() {
+                                if file.is_none() {
+                                    let r = self.effectcraft.host_revs.entry(key_of(&store.project)).or_insert(0);
+                                    *r = (*r).max(revision);
+                                }
+                            } else if revision > self.effectcraft.revision {
                                 self.effectcraft.revision = revision;
                             }
                         }
@@ -2004,6 +2033,16 @@ impl FigApp {
                     }
                 }
                 io::Reply::AppOwns(path) => app_owns(&mut self.effectcraft, &path),
+                io::Reply::HostRevisions(revs) => {
+                    self.effectcraft.host_revs_out = false;
+                    for (path, r) in revs {
+                        let old = self.effectcraft.host_revs.insert(path.clone(), r);
+                        if old.is_some_and(|o| o != r) {
+                            // Edited there: its sound is asked for again too.
+                            self.effectcraft.sounds.retain(|k, s| matches!(s, SoundState::Loading) || key_of(&k.4) != path);
+                        }
+                    }
+                }
                 io::Reply::Tree { card, tree } => self.effectcraft_explode(card, &tree),
                 io::Reply::Revealed(comp) => self.toast(format!("{comp} is open in EffectCraft")),
                 io::Reply::AppProject { card, path } => {
@@ -2057,6 +2096,10 @@ impl FigApp {
         if !self.effectcraft.revision_out && now - self.effectcraft.revision_asked >= REVISION_EVERY {
             self.effectcraft.revision_asked = now;
             self.effectcraft.revision_out = self.effectcraft_send(io::Job::Revision);
+            // Fork: and each live host's ([`hosts`]).
+            if !self.effectcraft.host_revs_out && !hosts::live_hosts().is_empty() {
+                self.effectcraft.host_revs_out = self.effectcraft_send(io::Job::HostRevisions);
+            }
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(REVISION_EVERY));
         }
         let mut keep: HashSet<SoundKey> = HashSet::new();
@@ -2114,7 +2157,7 @@ impl FigApp {
                 continue;
             }
             let key = StoreKey::of(c, *side);
-            let rev = self.effectcraft.revision;
+            let rev = self.effectcraft.rev_for(&c.project);
             // While EffectCraft is closed any frame held is as new as the saved file allows.
             let headless = self.effectcraft.headless;
             let s = self.effectcraft.stores.entry(key.clone()).or_default();
@@ -2277,6 +2320,8 @@ mod io {
             card: NodeId,
             comp: EcComp,
         },
+        /// Fork: the revision of each live host's project ([`super::hosts`]).
+        HostRevisions,
         /// Frames of the project at `path` render from this snapshot (a hosted EffectCraft panel's
         /// unsaved edits) instead of the saved file; `None` goes back to the file.
         #[cfg(feature = "effectcraft-inproc")]
@@ -2321,6 +2366,8 @@ mod io {
             sound: Option<Arc<figcraft_audio::Sound>>,
         },
         Revision(u64),
+        /// Fork: (project key, revision) of each live host that answered.
+        HostRevisions(Vec<(PathBuf, u64)>),
         /// The EffectCraft app has this card project open (canonical path): its live edits win,
         /// so frames rendered here from the saved file are behind it.
         #[cfg_attr(not(feature = "effectcraft-inproc"), allow(dead_code))]
@@ -2354,7 +2401,7 @@ mod io {
         fn comp(&self) -> Option<&EcComp> {
             match self {
                 Job::Frames { comp, .. } | Job::Sound { comp, .. } | Job::Tree { comp, .. } => Some(comp),
-                Job::Revision | Job::Reveal { .. } | Job::AppProject { .. } => None,
+                Job::Revision | Job::HostRevisions | Job::Reveal { .. } | Job::AppProject { .. } => None,
                 #[cfg(feature = "effectcraft-inproc")]
                 Job::Override { .. } => None,
             }
@@ -2615,7 +2662,23 @@ mod io {
         /// The route each card project took last (logged when it changes).
         #[cfg(feature = "effectcraft-inproc")]
         routes: std::collections::HashMap<PathBuf, Route>,
+        /// Fork: the links to the other live EffectCraft hosts, by port ([`super::hosts`]).
+        others: std::collections::HashMap<u16, Other>,
+        /// What each live host said it holds (project key), and when.
+        holds: std::collections::HashMap<u16, (Instant, Option<PathBuf>)>,
+        /// Projects whose cards ask their live host now (told to the UI once: [`Reply::AppOwns`]).
+        hosted: std::collections::HashSet<PathBuf>,
     }
+
+    /// A live host's link while it isn't the one in use ([`Thread::with_host`]).
+    #[derive(Default)]
+    pub(crate) struct Other {
+        conn: Option<Conn>,
+        legacy: bool,
+    }
+
+    /// Seconds between asks of what a live host holds.
+    const HOST_PROBE_EVERY: Duration = Duration::from_secs(2);
 
     impl Thread {
         pub(crate) fn new(ctx: egui::Context, port: u16, out: Sender<Reply>) -> Thread {
@@ -2637,6 +2700,9 @@ mod io {
                 overrides: Default::default(),
                 #[cfg(feature = "effectcraft-inproc")]
                 routes: Default::default(),
+                others: Default::default(),
+                holds: Default::default(),
+                hosted: Default::default(),
             }
         }
 
@@ -2653,6 +2719,15 @@ mod io {
                 }
                 job => job,
             };
+            if matches!(job, Job::HostRevisions) {
+                return Some(Reply::HostRevisions(self.host_revisions()));
+            }
+            // Fork: a card of a project another live EffectCraft holds asks that one.
+            if let Some(port) = job.comp().and_then(|c| super::hosts::other_port(&c.project, self.port))
+                && let Some(reply) = self.on_host(port, &job)
+            {
+                return Some(reply);
+            }
             #[cfg(feature = "effectcraft-inproc")]
             if let Some(path) = self.in_process_route(&job) {
                 return match job {
@@ -2768,6 +2843,7 @@ mod io {
                     let has = self.call("figcraft.tree", p)?.is_ok();
                     Ok(Reply::AppProject { card, path: has.then_some(path) })
                 }
+                Job::HostRevisions => Ok(Reply::HostRevisions(Vec::new())),
                 Job::Revision => Ok(match self.call("app.revision", json!({}))? {
                     Ok(v) => Reply::Revision(v.get("revision").and_then(Value::as_u64).unwrap_or(0)),
                     Err(_) => Reply::Revision(0),
@@ -2861,6 +2937,115 @@ mod io {
                 }
             }
             Ok(Reply::Frames { store, revision, got, pending, failed, poster: poster_bytes, headless: None, file: None })
+        }
+    }
+
+    /// Fork: the other live EffectCraft hosts ([`super::hosts`]).
+    impl Thread {
+        /// Run `f` with the link of the live host on `port` in place of the app's (its connection,
+        /// its port), the app's put back after.
+        fn with_host<R>(&mut self, port: u16, f: impl FnOnce(&mut Thread) -> R) -> R {
+            let mut other = self.others.remove(&port).unwrap_or_default();
+            let main = std::mem::replace(&mut self.port, port);
+            std::mem::swap(&mut self.conn, &mut other.conn);
+            std::mem::swap(&mut self.legacy, &mut other.legacy);
+            #[cfg(feature = "effectcraft-inproc")]
+            let via = self.via.take();
+            let r = f(self);
+            std::mem::swap(&mut self.conn, &mut other.conn);
+            std::mem::swap(&mut self.legacy, &mut other.legacy);
+            self.port = main;
+            #[cfg(feature = "effectcraft-inproc")]
+            {
+                self.via = via;
+            }
+            self.others.insert(port, other);
+            r
+        }
+
+        /// Whether the host now in use (on `port`, [`Thread::with_host`]) holds `project`, asked
+        /// at most every [`HOST_PROBE_EVERY`].
+        fn host_holds(&mut self, port: u16, project: &Path) -> bool {
+            let fresh = self.holds.get(&port).filter(|(at, _)| at.elapsed() < HOST_PROBE_EVERY).map(|(_, p)| p.clone());
+            let held = match fresh {
+                Some(p) => p,
+                None => {
+                    if self.conn.is_none() {
+                        self.conn = Conn::open(port).ok();
+                    }
+                    let held = match self.conn.is_some().then(|| self.call("engine.execute", summary())) {
+                        Some(Ok(Ok(v))) => v.get("path").and_then(Value::as_str).filter(|p| !p.is_empty()).map(super::key_of),
+                        Some(Err(_)) => {
+                            self.conn = None;
+                            None
+                        }
+                        _ => None,
+                    };
+                    self.holds.insert(port, (Instant::now(), held.clone()));
+                    held
+                }
+            };
+            held.as_deref() == Some(project)
+        }
+
+        /// Answer `job` from the live host on `port` when it holds the card's project (`None`:
+        /// it doesn't, or it can't be reached; the card goes the usual way, in process from the
+        /// saved file when it's on disk).
+        fn on_host(&mut self, port: u16, job: &Job) -> Option<Reply> {
+            let project = super::key_of(&job.comp()?.project);
+            let reply = self.with_host(port, |t| {
+                if !t.host_holds(port, &project) {
+                    return None;
+                }
+                t.conn.as_ref()?;
+                match t.job(job.clone()) {
+                    Ok(r) => Some(r),
+                    Err(_) => {
+                        t.conn = None;
+                        t.holds.remove(&port);
+                        None
+                    }
+                }
+            });
+            match reply.is_some() {
+                // From now on its cards' frames from the saved file are behind the host's.
+                true if self.hosted.insert(project.clone()) => {
+                    log::warn!("EffectCraft cards of {}: live host on {port}", project.display());
+                    let _ = self.out.send(Reply::AppOwns(project));
+                }
+                false if self.hosted.remove(&project) => {
+                    log::warn!("EffectCraft cards of {}: the host on {port} doesn't hold it now", project.display());
+                }
+                _ => {}
+            }
+            reply
+        }
+
+        /// (project key, revision) of each live host other than the app that holds its project.
+        fn host_revisions(&mut self) -> Vec<(PathBuf, u64)> {
+            let mut out = Vec::new();
+            for (project, port) in super::hosts::live_hosts() {
+                if port == self.port {
+                    continue;
+                }
+                let rev = self.with_host(port, |t| {
+                    if !t.host_holds(port, &project) {
+                        return None;
+                    }
+                    match t.call("app.revision", json!({})) {
+                        Ok(Ok(v)) => v.get("revision").and_then(Value::as_u64),
+                        Ok(Err(_)) => None,
+                        Err(_) => {
+                            t.conn = None;
+                            None
+                        }
+                    }
+                });
+                if let Some(rev) = rev {
+                    out.push((project, rev));
+                }
+            }
+            out
         }
     }
 
@@ -3130,7 +3315,9 @@ mod io {
     /// project file or no CLI.
     fn headless(ctx: &egui::Context, store: StoreKey, comp: &EcComp, frames: Vec<i64>, side: u32, poster: Option<(NodeId, i64)>) -> Option<Reply> {
         let project = Path::new(&comp.project);
-        if comp.project.is_empty() || !project.is_file() {
+        // A project a live host holds is never opened by `effectcraft-cli` (the host would save
+        // and stop).
+        if comp.project.is_empty() || !project.is_file() || super::hosts::live_port(&comp.project).is_some() {
             return None;
         }
         let cli = cli()?;
