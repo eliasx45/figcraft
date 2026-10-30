@@ -59,7 +59,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub use board::{BOARD_EXT, CardRef, NodeRef, board_path};
+pub use board::{BOARD_EXT, CardRef, NodeRef, OtherTabs, board_path};
 pub use eframe::{egui_wgpu, wgpu};
 pub use egui;
 pub use keys::{MacKey, mac_modifiers};
@@ -594,6 +594,15 @@ impl FigEmbedded {
         with_app(|fig| board::save(fig, &board)).ok_or("FigCraft isn't running")??;
         self.ctx.request_repaint();
         Ok(board)
+    }
+
+    /// Save every other open tab with unsaved changes (the board's aside), never with a dialog:
+    /// one ⌘S in the host saves everything that has a file.
+    pub fn save_other_tabs(&mut self) -> OtherTabs {
+        let board = self.board.clone();
+        let out = with_app(|fig| board::save_others(fig, board.as_deref())).unwrap_or_default();
+        self.ctx.request_repaint();
+        out
     }
 
     /// Show `message` in FigCraft's toast on the canvas.

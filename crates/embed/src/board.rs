@@ -202,6 +202,47 @@ pub(crate) fn save(fig: &mut FigApp, board: &Path) -> Result<(), String> {
     r
 }
 
+/// What saving the other open tabs did, each named as its tab reads.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OtherTabs {
+    pub saved: Vec<String>,
+    /// No file yet (or an old `.fig` path): never Save-As'd from the host's ⌘S.
+    pub untitled: Vec<String>,
+    /// The tab's name and why it wasn't saved.
+    pub failed: Vec<(String, String)>,
+}
+
+/// Save every other open tab (the board's aside) that has unsaved changes, for the host's one ⌘S:
+/// a tab in front of the board ("ELIAS LI •") kept its dot after "Saved board" (Elias, 30 Oct).
+/// Never opens a dialog: a tab whose file has no path is reported, not saved. A branch tab saves
+/// through its file's tab. The tab in front stays in front.
+pub(crate) fn save_others(fig: &mut FigApp, board: Option<&Path>) -> OtherTabs {
+    let board_tab = board.and_then(|b| open_index(fig, b));
+    let active = fig.session.active;
+    let mut out = OtherTabs::default();
+    for i in 0..fig.session.docs.len() {
+        let Some(d) = fig.session.docs.get(i) else { continue };
+        if Some(i) == board_tab || !d.is_dirty() {
+            continue;
+        }
+        let name = d.doc.name.clone();
+        fig.session.active = i;
+        let file = figcraft_engine::branches::file_tab(&fig.session);
+        let path = fig.session.docs.get(file).and_then(|f| f.path.clone());
+        match path {
+            Some(p) if !p.to_ascii_lowercase().ends_with(".fig") => {
+                match fig.session.execute("file.save", &json!({})) {
+                    Ok(_) => out.saved.push(name),
+                    Err(e) => out.failed.push((name, e.to_string())),
+                }
+            }
+            _ => out.untitled.push(name),
+        }
+    }
+    fig.session.active = active.min(fig.session.docs.len().saturating_sub(1));
+    out
+}
+
 /// The marks of a `canvas.annotate.list` answer (`{marks: [...]}` or a bare list) not handed over
 /// yet, oldest first, and the highest numeric id among them.
 pub(crate) fn fresh_marks(listed: &Value, seen: &mut HashSet<String>) -> (Vec<Value>, u64) {
