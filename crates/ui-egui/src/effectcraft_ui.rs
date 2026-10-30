@@ -2630,14 +2630,27 @@ mod io {
                 .name("effectcraft-link".into())
                 .spawn(move || {
                     let mut link = Thread::new(ctx, port(), rtx.clone());
+                    // Fork: the last revisions answered. A poll answering the same again wakes no
+                    // frame: the canvas asks every REVISION_EVERY with a repaint of its own, so the
+                    // answer is read then (Elias, 30 Oct, the control room "so laggy": an idle room
+                    // drew ~7 frames a second, ~1.6 of them these answers, at ~38 ms each).
+                    let mut last_rev: Option<u64> = None;
+                    let mut last_hosts: Option<Vec<(PathBuf, u64)>> = None;
                     while let Ok(job) = jrx.recv() {
                         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| link.run(job)));
                         // `None`: handed to the in-process frame worker, which answers itself.
                         let Some(reply) = r.unwrap_or_else(|_| Some(Reply::Error("EffectCraft link: an internal error".into()))) else { continue };
+                        let same = match &reply {
+                            Reply::Revision(r) => last_rev.replace(*r) == Some(*r),
+                            Reply::HostRevisions(v) => last_hosts.replace(v.clone()).as_ref() == Some(v),
+                            _ => false,
+                        };
                         if rtx.send(reply).is_err() {
                             break;
                         }
-                        link.ctx.request_repaint();
+                        if !same {
+                            link.ctx.request_repaint();
+                        }
                     }
                 })
                 .ok()?;

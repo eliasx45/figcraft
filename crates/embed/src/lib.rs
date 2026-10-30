@@ -320,6 +320,13 @@ impl FigEmbedded {
         self.board.as_deref()
     }
 
+    /// Commands that only read, which the host polls (Ghostex's team loop asks `board.events`
+    /// every 400 ms): they draw no frame.
+    ///
+    /// Fork: Elias, 30 Oct, the control room "so laggy": an idle room drew ~7 frames a second at
+    /// ~38 ms each, ~2.4 of them after these reads.
+    pub const READ_ONLY: &'static [&'static str] = &["board.events", "board.state", "effectcraft.info", "ui.inspect"];
+
     /// Run a FigCraft command in process, as the control channel's `engine.execute` does
     /// (programmatic: it never opens a dialog). A command FigCraft's engine doesn't know is tried
     /// as a control method of the same name (UI-level commands); still unknown, the engine's
@@ -334,7 +341,9 @@ impl FigEmbedded {
                 _ => {}
             }
         }
-        self.ctx.request_repaint();
+        if !Self::READ_ONLY.contains(&command) {
+            self.ctx.request_repaint();
+        }
         r
     }
 
