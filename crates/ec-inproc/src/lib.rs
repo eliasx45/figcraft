@@ -160,7 +160,9 @@ impl InProc {
         let text = path.to_str().ok_or_else(|| format!("{} is not a UTF-8 path", path.display()))?.to_string();
         let session = guarded("open", || {
             let mut s = new_session();
-            s.execute("file.open", json!({"path": text})).map_err(|e| e.to_string())?;
+            // A card only reads the file: a windowless host holding it keeps running (a plain open
+            // asks it to save and stop).
+            s.execute("file.open", json!({"path": text, "handover": false})).map_err(|e| e.to_string())?;
             Ok(s)
         })?;
         Ok(InProc { path, stamp, session })
