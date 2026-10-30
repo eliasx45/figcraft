@@ -126,7 +126,7 @@ fn the_project_tab_is_effectcrafts_panel_answering_through_figcraft() {
         ctx.run_ui(input(), |ui| {
             let tl = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 400.0));
             let fx = egui::Rect::from_min_size(egui::pos2(1000.0, 0.0), egui::vec2(400.0, 400.0));
-            h.show(ui, tl, Some(fx));
+            h.show(ui, Some(tl), Some(fx));
         })
         .textures_delta
         .clear();

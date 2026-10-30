@@ -741,7 +741,7 @@ fn caching(app: &mut FigApp, ctx: &egui::Context, preset: &Preset, now: f64) {
             app.effectcraft.cards.cache = None;
             return;
         }
-        let auto = app.effectcraft.cards.auto.get(&k.card).copied().unwrap_or(super::SIDES[1]);
+        let auto = app.effectcraft.cards.auto.get(&k.card).copied().unwrap_or(super::DEFAULT_SIDE);
         let side = side_of(app, k.card, &k.comp, auto);
         let (n, missing) = held(app, &k.comp, side, &k.frames);
         if let Some(c) = app.effectcraft.cards.cache.as_mut()
@@ -766,7 +766,7 @@ fn caching(app: &mut FigApp, ctx: &egui::Context, preset: &Preset, now: f64) {
     let pv = t.preview(id).copied();
     let range = figcraft_engine::effectcraft::play_range((c.start, c.end), pv.as_ref(), from);
     let step = pv.map_or(0, |p| p.skip).saturating_add(1);
-    let auto = app.effectcraft.cards.auto.get(&id).copied().unwrap_or(super::SIDES[1]);
+    let auto = app.effectcraft.cards.auto.get(&id).copied().unwrap_or(super::DEFAULT_SIDE);
     app.effectcraft.cards.cache = Some(Caching { card: id, comp: c.clone(), from, frames: Vec::new(), best: (0, now) });
     let side = side_of(app, id, &c, auto);
     let frames = range_frames(&c, range, step, side);
@@ -786,7 +786,7 @@ pub(crate) fn draw(app: &FigApp, painter: &egui::Painter) {
     let Ok(doc) = app.session.doc() else { return };
     let Some(r) = super::screen_rect(app, doc, k.card) else { return };
     let pic = super::fit(r, k.comp.width, k.comp.height);
-    let auto = app.effectcraft.cards.auto.get(&k.card).copied().unwrap_or(super::SIDES[1]);
+    let auto = app.effectcraft.cards.auto.get(&k.card).copied().unwrap_or(super::DEFAULT_SIDE);
     let side = side_of(app, k.card, &k.comp, auto);
     let (n, _) = held(app, &k.comp, side, &k.frames);
     let pct = (n * 100).checked_div(k.frames.len()).unwrap_or(100);

@@ -45,7 +45,7 @@ fn show(ctx: &egui::Context, h: &mut EcHost, events: Vec<Event>) {
     ctx.run_ui(input(events), |ui| {
         let tl = egui::Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1000.0, SCREEN.y));
         let fx = egui::Rect::from_min_size(pos2(1000.0, 0.0), egui::vec2(400.0, SCREEN.y));
-        h.show(ui, tl, Some(fx));
+        h.show(ui, Some(tl), Some(fx));
     })
     .textures_delta
     .clear();
@@ -106,7 +106,7 @@ fn each_tab_draws_effectcrafts_panel_headless() {
     ctx.run_ui(input(vec![]), |ui| {
         let tl = egui::Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1000.0, SCREEN.y));
         let fx = egui::Rect::from_min_size(pos2(1000.0, 0.0), egui::vec2(230.0, SCREEN.y));
-        h.show(ui, tl, Some(fx));
+        h.show(ui, Some(tl), Some(fx));
     })
     .textures_delta
     .clear();
@@ -308,7 +308,7 @@ fn junk_never_panics() {
             ctx.run_ui(input(vec![]), |ui| {
                 let tl = egui::Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1000.0, 30.0));
                 let fx = egui::Rect::from_min_size(pos2(1000.0, 0.0), egui::vec2(w, 30.0));
-                h.show(ui, tl, Some(fx));
+                h.show(ui, Some(tl), Some(fx));
             })
             .textures_delta
             .clear();

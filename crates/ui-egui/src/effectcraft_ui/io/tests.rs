@@ -128,7 +128,7 @@ mod in_process {
         assert!(t.run(frames(&c, vec![0, 1, 2, 3, 4, 5])).is_none());
         // Sound and trees answer meanwhile (they don't wait for frames).
         assert!(matches!(t.run(Job::Tree { card: NodeId(1), comp: c.clone(), at: 0.0 }), Some(Reply::Tree { .. })));
-        let key = (c.comp.clone(), c.comp_id, 0, 1000);
+        let key = (c.comp.clone(), c.comp_id, 0, 1000, c.project.clone());
         assert!(matches!(t.run(Job::Sound { key, comp: c.clone(), start: 0.0, end: 1.0 }), Some(Reply::Sound { sound: None, .. })));
         // The app being closed isn't an outage while cards render here.
         assert!(matches!(t.run(Job::Revision), Some(Reply::Revision(0))));
@@ -199,7 +199,7 @@ mod in_process {
                 _ => panic!("expected FramesFailed for {}", c.comp),
             }
             assert!(matches!(t.run(Job::Tree { card: NodeId(1), comp: c.clone(), at: 0.0 }), Some(Reply::Error(_))));
-            let key = (c.comp.clone(), c.comp_id, 0, 1000);
+            let key = (c.comp.clone(), c.comp_id, 0, 1000, c.project.clone());
             assert!(matches!(t.run(Job::Sound { key, comp: c.clone(), start: 0.0, end: 1.0 }), Some(Reply::Sound { sound: None, .. })));
         }
     }

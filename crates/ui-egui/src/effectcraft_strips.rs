@@ -348,13 +348,36 @@ type BarsKey = (PathBuf, String);
 type Job = (BarsKey, PathBuf, EcComp);
 type Done = (BarsKey, Option<Arc<Bars>>);
 
-fn bars_key(c: &EcComp) -> Option<BarsKey> {
-    let path = Path::new(&c.project);
-    if c.project.is_empty() || !path.is_file() {
+/// Fork: whether each card project is a file, and when that was checked: [`bars_key`] ran
+/// `Path::is_file` about three times per card per frame (Ghostex control room, 30 Oct 2026: 179
+/// cards, some 530 stat calls a frame); now once per project every [`RECHECK`].
+type IsFile = std::cell::RefCell<HashMap<String, (std::time::Instant, bool)>>;
+
+/// Whether `project` is a file, as last checked within [`RECHECK`] seconds.
+fn is_file(files: &IsFile, project: &str) -> bool {
+    let now = std::time::Instant::now();
+    if let Ok(m) = files.try_borrow()
+        && let Some((at, yes)) = m.get(project)
+        && now.duration_since(*at).as_secs_f64() < RECHECK
+    {
+        return *yes;
+    }
+    let yes = Path::new(project).is_file();
+    if let Ok(mut m) = files.try_borrow_mut() {
+        if m.len() > 1024 {
+            m.clear();
+        }
+        m.insert(project.to_string(), (now, yes));
+    }
+    yes
+}
+
+fn bars_key(files: &IsFile, c: &EcComp) -> Option<BarsKey> {
+    if c.project.is_empty() || !is_file(files, &c.project) {
         return None;
     }
     let comp = if c.comp_id > 0 { format!("#{}", c.comp_id) } else { c.comp.clone() };
-    Some((figcraft_ec_inproc::key(path), comp))
+    Some((figcraft_ec_inproc::key(Path::new(&c.project)), comp))
 }
 
 fn file_seconds(path: &Path) -> u64 {
@@ -370,6 +393,8 @@ pub(crate) struct Loader {
     stamps: HashMap<PathBuf, u64>,
     asked: HashSet<BarsKey>,
     checked: f64,
+    /// Whether each card project is a file ([`is_file`]).
+    files: IsFile,
     /// Elias's EffectCraft Space preview options (re-read every [`RECHECK`]).
     preset: Option<(f64, Preset)>,
     chan: Option<(Sender<Job>, Receiver<Done>)>,
@@ -396,7 +421,7 @@ impl Loader {
 
     /// The bars of card comp `c`, when read.
     pub(crate) fn peek(&self, c: &EcComp) -> Option<&Bars> {
-        self.got.get(&bars_key(c)?)?.as_deref()
+        self.got.get(&bars_key(&self.files, c)?)?.as_deref()
     }
 
     /// Ask for the bars of `comps` not read yet, take what the thread read, and forget what a
@@ -417,7 +442,7 @@ impl Loader {
             }
         }
         for c in comps {
-            let Some(key) = bars_key(c) else { continue };
+            let Some(key) = bars_key(&self.files, c) else { continue };
             if self.got.contains_key(&key) || self.asked.contains(&key) {
                 continue;
             }

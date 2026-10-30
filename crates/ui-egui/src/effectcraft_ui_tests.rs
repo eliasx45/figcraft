@@ -22,13 +22,16 @@ fn the_picture_keeps_the_comps_shape() {
 #[test]
 fn frames_are_asked_for_at_the_size_shown_up_to_half_the_comp() {
     let c = main_card();
-    assert_eq!(side_for(100.0, &c), 240);
+    assert_eq!(side_for(100.0, &c), 120, "the control room zoomed out");
+    assert_eq!(side_for(200.0, &c), 240);
     assert_eq!(side_for(300.0, &c), 480);
     assert_eq!(side_for(700.0, &c), 960);
     assert_eq!(side_for(4000.0, &c), 960, "half of 1920");
     let mut small = main_card();
     (small.width, small.height) = (369, 151);
     assert_eq!(side_for(800.0, &small), 240, "never more than the comp has");
+    (small.width, small.height) = (600, 400);
+    assert_eq!(side_for(800.0, &small), 240, "half of 600, a step down");
 }
 
 #[test]
@@ -207,4 +210,33 @@ fn after_an_edit_the_shown_frame_is_asked_for_alone_first() {
     assert_eq!(first_batch(batch.clone(), 40, false), batch, "not refreshing: the whole batch");
     assert_eq!(first_batch((41..65).collect(), 40, true).len(), 24, "the shown frame already asked for: the rest");
     assert!(!s.refreshing(40, true), "frames rendered here from the saved file: the worker paces them");
+}
+
+/// Regression (Ghostex control room, 30 Oct 2026): frames answered `pending` for a store nothing
+/// asked for any more stayed pending forever, and the canvas repainted every 0.2 s for them.
+#[test]
+fn frames_pending_without_news_time_out() {
+    use crate::effectcraft_ui::{PENDING_TIMEOUT, Store, wants};
+    let mut s = Store::default();
+    s.mark_pending(7, 1.0);
+    assert!(!wants(&s, 7, 1.1, 0, false), "just asked: not again yet");
+    assert!(s.expire_pending(1.0 + PENDING_TIMEOUT / 2.0), "still waiting for it");
+    assert!(!s.expire_pending(1.0 + PENDING_TIMEOUT + 0.1), "no news for long: dropped");
+    assert!(wants(&s, 7, 1.0 + PENDING_TIMEOUT + 0.1, 0, false), "asked again if still wanted");
+}
+
+/// While a zoom moves a card to another frame size, it shows the frames of the size before until
+/// the new ones arrive (Ghostex control room, 30 Oct 2026).
+#[test]
+fn a_new_frame_size_shows_the_old_frames_until_its_own_arrive() {
+    use crate::effectcraft_ui::{Link, StoreKey};
+    let ctx = egui::Context::default();
+    let img = |n: usize| ctx.load_texture("t", egui::ColorImage::new([n, n], vec![egui::Color32::BLACK; n * n]), egui::TextureOptions::LINEAR);
+    let c = main_card();
+    let mut link = Link::default();
+    link.hold_frame(StoreKey::of(&c, 480), 60, img(4));
+    // The 240 store is asked for now and holds nothing yet.
+    assert_eq!(link.texture_near(&c, 60, Some(240)).map(|t| t.size()), Some([4, 4]), "the 480 frame stays up");
+    link.hold_frame(StoreKey::of(&c, 240), 60, img(2));
+    assert_eq!(link.texture_near(&c, 60, Some(240)).map(|t| t.size()), Some([2, 2]), "then the size asked for");
 }

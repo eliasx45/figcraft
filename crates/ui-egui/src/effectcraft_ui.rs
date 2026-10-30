@@ -104,17 +104,30 @@ pub use hosts::set_live_hosts;
 
 /// Play / explode button radius (screen points).
 const BUTTON: f32 = 10.0;
-/// Texture memory kept for card frames (bytes).
+/// Texture memory kept for card frames (bytes), for all the cards together (one [`Link`]).
 const BUDGET: usize = 1 << 30;
+/// Fork: texture memory the cards' frames of the revision before (Before / After) may hold, all
+/// together. They were never counted: up to [`BEFORE`] per store, and a store per card and frame
+/// size, kept forever (Ghostex control room, 30 Oct 2026: 179 cards refreshed by live hosts).
+const BEFORE_BUDGET: usize = 128 << 20;
 /// Frames asked for in one request, and requests out at once.
 const BATCH: usize = 24;
 const IN_FLIGHT: usize = 2;
 /// Seconds before a frame EffectCraft is still rendering is asked for again.
 const REPOLL: f64 = 0.2;
+/// Fork: seconds a frame stays pending without news before it is dropped (asked again if still
+/// wanted). Ghostex control room, 30 Oct 2026: frames answered `pending` for a store nothing
+/// asks for any more (a card scrolled away, the size before a zoom step, a request replaced in
+/// the in-process queue) stayed pending forever, and the canvas repainted every [`REPOLL`] for
+/// them (90 630 repaints, about every frame, with nothing changing).
+pub(crate) const PENDING_TIMEOUT: f64 = 3.0;
+/// Fork: seconds without a frames reply before the requests out are counted as lost.
+const IN_FLIGHT_TIMEOUT: f64 = 10.0;
 /// Seconds between checks of EffectCraft's project revision (edits there refresh the cards).
-/// Fork: 0.25 (was 0.5: half a second on average, up to a whole one, before a card saw an edit;
-/// `app.revision` is a one-number answer).
-const REVISION_EVERY: f64 = 0.25;
+/// Fork: 1 (was 0.25, and 0.5 before: each check is a round trip per live host on the one link
+/// thread, and it repainted the canvas four times a second while nothing changed; Ghostex
+/// control room, 30 Oct 2026).
+const REVISION_EVERY: f64 = 1.0;
 /// Seconds before a frame that failed is asked for again.
 pub(crate) const FAILED_RETRY: f64 = 10.0;
 /// Seconds between attempts to reach an EffectCraft that wasn't running.
@@ -133,8 +146,13 @@ const NEAR: f64 = 2.0;
 /// Most cards one explode places.
 const MAX_EXPLODE: usize = 16;
 /// Frame sizes asked for (longest side, pixels): the smallest one at least as big as the card
-/// on screen, at most half the comp.
-const SIDES: [u32; 3] = [240, 480, 960];
+/// on screen, at most half the comp. Fork: 120 for the control room zoomed out (30 Oct 2026).
+const SIDES: [u32; 4] = [120, 240, 480, 960];
+/// The frame size a card asks for before its size on screen is known.
+pub(crate) const DEFAULT_SIDE: u32 = 480;
+/// Fork: a card smaller than this on screen (longest side, pixels) fetches no frames: it shows
+/// its poster, or a frame it already holds (Ghostex control room, 30 Oct 2026: 179 cards).
+pub(crate) const TINY_PX: f32 = 60.0;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct StoreKey {
@@ -355,6 +373,8 @@ pub struct Link {
     io: Option<io::Io>,
     stores: HashMap<StoreKey, Store>,
     in_flight: usize,
+    /// Fork: when a frames request last went out or came back ([`IN_FLIGHT_TIMEOUT`]).
+    in_flight_at: f64,
     /// EffectCraft's project revision (0: not known yet).
     revision: u64,
     revision_asked: f64,
@@ -465,6 +485,23 @@ impl Store {
         self.pending.remove(&f);
         self.failed.insert(f, now);
     }
+
+    /// Fork: drop the frames pending for [`PENDING_TIMEOUT`] without news (a card that still
+    /// wants one asks again); whether any are still pending.
+    pub(crate) fn expire_pending(&mut self, now: f64) -> bool {
+        self.pending.retain(|_, t| now - *t < PENDING_TIMEOUT);
+        !self.pending.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_pending(&mut self, f: i64, now: f64) {
+        self.pending.insert(f, now);
+    }
+
+    /// The bytes of the frames of the revision before it keeps.
+    fn before_bytes(&self) -> usize {
+        self.before.values().map(|x| x.bytes).sum()
+    }
 }
 
 /// Whether frame `f` of store `s` is to be asked for at `now`: not held fresh (`rev`: the app's
@@ -501,6 +538,27 @@ pub(crate) fn wants(s: &Store, f: i64, now: f64, rev: u64, headless: bool) -> bo
         || s.pending.get(&f).is_some_and(|t| now - t < REPOLL))
 }
 
+/// Fork: what the cards' frame stores hold, for `ui.inspect` (`effectcraftFrames`): texture
+/// bytes against the budget (one budget for all the cards), the frames of the revision before,
+/// how many stores and frames, frames pending and requests out.
+pub(crate) fn inspect(link: &Link) -> Value {
+    let stores = link.stores.len();
+    let frames: usize = link.stores.values().map(|s| s.frames.len()).sum();
+    let before: usize = link.stores.values().map(Store::before_bytes).sum();
+    let pending: usize = link.stores.values().map(|s| s.pending.len()).sum();
+    json!({
+        "bytes": link.bytes,
+        "budget": BUDGET,
+        "beforeBytes": before,
+        "beforeBudget": BEFORE_BUDGET,
+        "stores": stores,
+        "frames": frames,
+        "pending": pending,
+        "inFlight": link.in_flight,
+        "sounds": link.sounds.len(),
+    })
+}
+
 impl Link {
     /// The revision frames of `project` are fresh at: its live host's ([`hosts`]) when another
     /// EffectCraft holds it, else the app's.
@@ -529,7 +587,12 @@ impl Link {
             .map(|(_, _, t)| t)
     }
 
-    fn texture_near(&self, c: &EcComp, f: i64, prefer: Option<u32>) -> Option<&FrameTex> {
+    #[cfg(test)]
+    pub(crate) fn hold_frame(&mut self, key: StoreKey, f: i64, tex: egui::TextureHandle) {
+        self.stores.entry(key).or_default().hold(f, tex, 0);
+    }
+
+    pub(crate) fn texture_near(&self, c: &EcComp, f: i64, prefer: Option<u32>) -> Option<&FrameTex> {
         // The size the card asks for (a preview resolution) when it has this frame: a larger
         // one held from before would hide the choice.
         if let Some(side) = prefer
@@ -639,7 +702,8 @@ pub(crate) fn fit(r: Rect, w: u32, h: u32) -> Rect {
 
 /// The frame size to ask for a card `px` pixels wide on screen.
 pub(crate) fn side_for(px: f32, c: &EcComp) -> u32 {
-    let cap = (c.width.max(c.height) / 2).max(SIDES[0]);
+    // (Never capped below 240, the smallest size before 120 joined: a small comp stays sharp.)
+    let cap = (c.width.max(c.height) / 2).max(240);
     let px = if px.is_finite() { px.max(0.0) } else { 0.0 };
     SIDES.into_iter().filter(|s| *s <= cap).find(|s| *s as f32 >= px).unwrap_or_else(|| SIDES.into_iter().rfind(|s| *s <= cap).unwrap_or(SIDES[0]))
 }
@@ -1367,7 +1431,13 @@ impl FigApp {
                 continue;
             }
             let pic = fit(r, c.width, c.height);
-            wanted.push((id, c.clone(), side_for(pic.width().max(pic.height()) * ppp, c), frame_at(c, t)));
+            let px = pic.width().max(pic.height()) * ppp;
+            // Fork: a card this small shows its poster or a frame it holds, and fetches nothing
+            // (but the one that plays).
+            if px < TINY_PX && !(self.session.effectcraft.playing() && self.session.effectcraft.node == Some(id)) {
+                continue;
+            }
+            wanted.push((id, c.clone(), side_for(px, c), frame_at(c, t)));
         }
         // Fork: the comp viewer's / Space preview's resolution; a caching card's range.
         #[cfg(feature = "effectcraft-inproc")]
@@ -1943,6 +2013,7 @@ impl FigApp {
             match r {
                 io::Reply::Frames { store, revision, got, pending, failed, poster, headless, file } => {
                     self.effectcraft.in_flight = self.effectcraft.in_flight.saturating_sub(1);
+                    self.effectcraft.in_flight_at = now;
                     match headless {
                         // Rendered from the saved file: a newer save makes the earlier ones stale.
                         Some(stamp) => {
@@ -2011,6 +2082,7 @@ impl FigApp {
                 }
                 io::Reply::FramesFailed { store, frames, error } => {
                     self.effectcraft.in_flight = self.effectcraft.in_flight.saturating_sub(1);
+                    self.effectcraft.in_flight_at = now;
                     let s = self.effectcraft.stores.entry(store).or_default();
                     for f in frames {
                         s.fail(f, now);
@@ -2075,7 +2147,17 @@ impl FigApp {
                 }
             }
         }
-        if self.effectcraft.in_flight > 0 || self.effectcraft.stores.values().any(|s| !s.pending.is_empty()) {
+        // Fork: frames pending without news for a while go, and requests out with no answer
+        // for long are counted as lost, so the canvas stops repainting when nothing changes.
+        let mut waiting = false;
+        for s in self.effectcraft.stores.values_mut() {
+            waiting |= s.expire_pending(now);
+        }
+        if self.effectcraft.in_flight > 0 && now - self.effectcraft.in_flight_at > IN_FLIGHT_TIMEOUT {
+            log::warn!("EffectCraft frames: {} request(s) unanswered for {IN_FLIGHT_TIMEOUT} s, counted as lost", self.effectcraft.in_flight);
+            self.effectcraft.in_flight = 0;
+        }
+        if self.effectcraft.in_flight > 0 || waiting {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(REPOLL));
         }
     }
@@ -2124,8 +2206,13 @@ impl FigApp {
         };
         #[cfg(not(feature = "effectcraft-inproc"))]
         let order_by: Vec<&(NodeId, EcComp, u32, i64)> = wanted.iter().collect();
+        // Fork: sound only for the card that plays, the transport's card (about to play) and the
+        // caching one. Every visible card asked for its sound (a 60 s mix for each MAIN card) with
+        // nothing playing (Ghostex control room, 30 Oct 2026).
+        let transport = self.session.effectcraft.node;
+        let sounds = |id: NodeId| Some(id) == playing || Some(id) == transport || Some(id) == caching;
         for (id, c, side, at) in order_by {
-            if c.sound {
+            if c.sound && sounds(*id) {
                 // The piece of sound at the playhead, and the next one while the card plays.
                 let w = sound_window(c, *at as f64 / c.fps);
                 let mut pieces = vec![w];
@@ -2211,6 +2298,7 @@ impl FigApp {
             }
             if self.effectcraft_send(io::Job::Frames { store: key, comp: c.clone(), frames, side: *side, poster: poster.map(|p| (p, first)) }) {
                 self.effectcraft.in_flight += 1;
+                self.effectcraft.in_flight_at = now;
             }
         }
         // Sound pieces nobody is near any more go (a long card's would pile up).
@@ -2223,6 +2311,24 @@ impl FigApp {
     /// Keep the frame textures within the budget, dropping those farthest from where each card
     /// was last wanted.
     fn effectcraft_evict(&mut self) {
+        // Fork: the frames of the revision before, within their own budget: the store holding
+        // the most gives up its farthest first.
+        let mut before: Vec<(usize, StoreKey)> =
+            self.effectcraft.stores.iter().map(|(k, s)| (s.before_bytes(), k.clone())).filter(|(b, _)| *b > 0).collect();
+        let mut total: usize = before.iter().map(|(b, _)| *b).sum();
+        while total > BEFORE_BUDGET {
+            before.sort_by_key(|(b, _)| *b);
+            let Some((b, k)) = before.last_mut() else { break };
+            let Some(s) = self.effectcraft.stores.get_mut(k) else { break };
+            let focus = s.focus;
+            let Some(far) = s.before.keys().copied().max_by_key(|g| (g - focus).abs()) else { break };
+            let freed = s.before.remove(&far).map_or(0, |x| x.bytes);
+            *b = b.saturating_sub(freed);
+            total = total.saturating_sub(freed);
+            if freed == 0 && s.before.is_empty() {
+                *b = 0;
+            }
+        }
         while self.effectcraft.bytes > BUDGET {
             let far = self
                 .effectcraft
