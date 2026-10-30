@@ -29,7 +29,7 @@ fn layers(h: &EcHost) -> usize {
 fn frame(ctx: &egui::Context, h: &mut EcHost, input: egui::RawInput) {
     ctx.run_ui(input, |ui| {
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 300.0));
-        h.show(ui, rect, None);
+        h.show(ui, Some(rect), None);
     })
     .textures_delta
     .clear();

@@ -242,15 +242,15 @@ impl EcHost {
         r
     }
 
-    /// One frame of the panels: the Timeline in `timeline`, Effect Controls in `fx` (when given).
-    /// Never panics into FigCraft.
-    pub fn show(&mut self, ui: &mut egui::Ui, timeline: egui::Rect, fx: Option<egui::Rect>) {
+    /// One frame of the panels: the Timeline in `timeline`, Effect Controls in `fx` (each when
+    /// given: `effectcraft.cardPanels.set` hides either). Never panics into FigCraft.
+    pub fn show(&mut self, ui: &mut egui::Ui, timeline: Option<egui::Rect>, fx: Option<egui::Rect>) {
         let before = self.ec.session().revision;
         self.auto.begin_frame();
         // A press starts a new undo step (EffectCraft's app does the same with each press), so
         // two drags of one property are two steps, here and in the app a mirror pushes to.
         if ui.input(|i| i.pointer.any_pressed())
-            && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| timeline.contains(p) || fx.is_some_and(|f| f.contains(p)))
+            && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| timeline.is_some_and(|t| t.contains(p)) || fx.is_some_and(|f| f.contains(p)))
         {
             self.ec.session_mut().history.merge_key = None;
         }
@@ -259,7 +259,9 @@ impl EcHost {
                 // Effect Controls, or EffectCraft's Project panel on its tab beside them.
                 crate::effectcraft_ui::project::side(self, ui, f);
             }
-            effectcraft_ui_egui::panels::timeline::show(self, ui, timeline);
+            if let Some(t) = timeline {
+                effectcraft_ui_egui::panels::timeline::show(self, ui, t);
+            }
         }));
         if drew.is_err() {
             log::warn!("EffectCraft Timeline: an internal error drawing the panel");

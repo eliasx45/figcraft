@@ -97,7 +97,50 @@ pub fn specs() -> Vec<CommandSpec> {
             false,
             new_comp
         ),
+        spec!(
+            "effectcraft.cardPanels.set",
+            "Show/hide EffectCraft card panels",
+            "{effectControls? (bool), timeline? (bool)}  true shows, false hides Effect Controls (with their Project / Text / Markers / Motion Library tabs) and/or the Timeline beside and under every live EffectCraft card; a hidden one leaves no slot (the card lays out without it). Left out: unchanged. Kept in the preferences → {effectControls, timeline}",
+            false,
+            set_card_panels
+        ),
+        spec!(
+            "effectcraft.cardPanels.get",
+            "EffectCraft card panels",
+            "{}  whether the live EffectCraft cards show Effect Controls and the Timeline → {effectControls, timeline}",
+            false,
+            |s, _| Ok(card_panels_json(&s.prefs))
+        ),
     ]
+}
+
+/// Fork: the preferences' keys (View toggles map) for the live card's Effect Controls and Timeline
+/// (Ghostex's Editing Tidy hides pieces Elias doesn't use without deleting them).
+pub const CARD_FX: &str = "effectcraft.cardPanels.effectControls";
+pub const CARD_TIMELINE: &str = "effectcraft.cardPanels.timeline";
+
+/// Fork: whether the live EffectCraft cards show (Effect Controls, the Timeline); both by default.
+pub fn card_panels(prefs: &crate::Prefs) -> (bool, bool) {
+    (prefs.view.get(CARD_FX).copied().unwrap_or(true), prefs.view.get(CARD_TIMELINE).copied().unwrap_or(true))
+}
+
+fn card_panels_json(prefs: &crate::Prefs) -> Value {
+    let (fx, timeline) = card_panels(prefs);
+    json!({"effectControls": fx, "timeline": timeline})
+}
+
+/// Fork: `effectcraft.cardPanels.set`: shows or hides the cards' Effect Controls and Timeline.
+fn set_card_panels(s: &mut Session, p: &Value) -> Result<Value> {
+    for (key, at) in [("effectControls", CARD_FX), ("timeline", CARD_TIMELINE)] {
+        match p.get(key) {
+            None | Some(Value::Null) => {}
+            Some(v) => {
+                let on = v.as_bool().ok_or_else(|| bad("effectcraft.cardPanels.set", format!("`{key}` must be true or false")))?;
+                s.prefs.view.insert(at.to_string(), on);
+            }
+        }
+    }
+    Ok(card_panels_json(&s.prefs))
 }
 
 /// The longest new comp (seconds) and its largest side (pixels), as EffectCraft allows.

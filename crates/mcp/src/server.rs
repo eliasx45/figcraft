@@ -43,7 +43,8 @@ Audio: run_command audio.place {path} puts a sound (WAV, MP3, M4A…) on the can
 returns its duration; audio.info reads clips, audio.set their range (seconds or ruler frames, fps, offset), \
 audio.addMarker / audio.setMarkers label times, audio.play / audio.seek / audio.transport drive the playhead. \
 EffectCraft: run_command effectcraft.place {comp, start, end} shows a live comp from the running EffectCraft \
-as a card that plays (effectcraft.play / seek / info); effectcraft.explode adds a card per nested precomp. \
+as a card that plays (effectcraft.play / seek / info); effectcraft.explode adds a card per nested precomp; effectcraft.cardPanels.set {effectControls?, timeline?} \
+hides (false) or shows the cards' Effect Controls and Timeline (effectcraft.cardPanels.get reads them). \
 Resources: figcraft://document, figcraft://node/{id}, figcraft://command/{id}. prompts/list has workflows.";
 
 /// An MCP server bound to one backend.

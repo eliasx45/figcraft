@@ -216,8 +216,35 @@ pub(crate) fn geom(card: PRect, asked: Size, open: bool, bars: usize) -> Geom {
     geom_k(card, asked, None, open, bars)
 }
 
+/// Fork: whether the open card shows Effect Controls (bit 0) and the Timeline (bit 1), from the
+/// preferences (`effectcraft.cardPanels.set`; [`sync_panels`] copies them in each frame). Kept
+/// here so every layout of the open card ([`geom_k`]: drawing, room, snapping, Now graphs) agrees.
+static PANELS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0b11);
+
+/// (Effect Controls shown, the Timeline shown) on the open card.
+pub(crate) fn panels_shown() -> (bool, bool) {
+    let b = PANELS.load(std::sync::atomic::Ordering::Relaxed);
+    (b & 1 != 0, b & 2 != 0)
+}
+
+/// Copy the preferences' card panels (`effectcraft.cardPanels.set`) into the layout; true when
+/// they changed (the room made for the open Timeline is laid out again, and the choice kept).
+pub(crate) fn sync_panels(prefs: &figcraft_engine::Prefs) -> bool {
+    let (fx, tl) = figcraft_engine::cmd::effectcraft::card_panels(prefs);
+    let b = u8::from(fx) | (u8::from(tl) << 1);
+    PANELS.swap(b, std::sync::atomic::Ordering::Relaxed) != b
+}
+
 /// [`geom`] at the card's frozen panel scale `k` ([`PANEL_K_KEY`]; `None`: [`card_scale`]).
 pub(crate) fn geom_k(card: PRect, asked: Size, k: Option<f64>, open: bool, bars: usize) -> Geom {
+    let (show_fx, show_timeline) = panels_shown();
+    geom_shown(card, asked, k, open, bars, show_fx, show_timeline)
+}
+
+/// [`geom_k`] with Effect Controls (`show_fx`) and the Timeline (`show_timeline`) shown or not. A
+/// hidden Effect Controls leaves no slot (the Timeline starts at the picture's left edge); a
+/// hidden Timeline keeps only its header (the comp, Save, the viewer tools, ×) under the viewer bar.
+pub(crate) fn geom_shown(card: PRect, asked: Size, k: Option<f64>, open: bool, bars: usize, show_fx: bool, show_timeline: bool) -> Geom {
     let (w, h) = (card.width(), card.height());
     let k = k.filter(|k| k.is_finite() && *k > 0.0).map_or_else(|| card_scale(w, h), |k| k.clamp(0.05, 50.0));
     let (tw, th) = open_size_k(w, h, k, asked.width, asked.height);
@@ -227,11 +254,14 @@ pub(crate) fn geom_k(card: PRect, asked: Size, k: Option<f64>, open: bool, bars:
         // Effect Controls left of the picture, its height; the viewer bar under the picture; the
         // Timeline under both, from Effect Controls' left edge.
         let fx1 = card.x0 - gap;
-        let fx = PRect::new(fx1 - fx_width_k(k, asked.fx), card.y0, fx1, card.y1);
+        let fx = show_fx.then(|| PRect::new(fx1 - fx_width_k(k, asked.fx), card.y0, fx1, card.y1));
         let footer = PRect::new(card.x0, y0, card.x1, y0 + FOOTER * k);
         let sy = footer.y1 + gap;
-        let strip = PRect::new(fx.x0, sy, (fx.x0 + tw).max(card.x1), sy + th);
-        Geom { k, card, strip, fx: Some(fx), footer: Some(footer) }
+        let x0 = fx.map_or(card.x0, |f| f.x0);
+        let th = if show_timeline { th } else { HEADER as f64 * k };
+        let x1 = if show_timeline { (x0 + tw).max(card.x1) } else { card.x1 };
+        let strip = PRect::new(x0, sy, x1, sy + th);
+        Geom { k, card, strip, fx, footer: Some(footer) }
     } else {
         let sh = (CLOSED_HEADER + bars.min(MAX_BARS) as f64 * BAR + 2.0) * k;
         Geom { k, card, strip: PRect::new(card.x0, y0, card.x1, y0 + sh), fx: None, footer: None }
@@ -1044,6 +1074,12 @@ pub(crate) fn strip_bars(app: &FigApp, doc: &Document, page: NodeId, card: NodeI
 /// room is made for it; when it closes (or moves to another card), what was moved for it is put
 /// back. One undo step each; it waits while another gesture is in progress.
 pub(crate) fn room_frame(app: &mut FigApp) {
+    // Fork: Effect Controls or the Timeline shown or hidden (`effectcraft.cardPanels.set`): the
+    // room for the open card is made again for its new size, and the choice kept.
+    if sync_panels(&app.session.prefs) {
+        app.effectcraft.room = None;
+        app.services.save_prefs(&app.session.prefs);
+    }
     let want = app.effectcraft.panel.as_ref().filter(|p| p.open).map(|p| p.card);
     if app.effectcraft.room == want || app.effectcraft.widen.is_some() {
         return;
@@ -1093,7 +1129,11 @@ pub(crate) fn edges_input(app: &mut FigApp, ctx: &egui::Context, card: NodeId, g
     }
     let pic = on_screen(app, g.card);
     if app.effectcraft.widen.is_none() {
-        let over = pos.filter(|p| app.canvas.rect.contains(*p)).and_then(|p| edge_at(strip, fx, p).or_else(|| picture_edge_at(pic, fx, p)));
+        // Fork: a hidden Timeline (its header left) has no edges to size it.
+        let timeline_shown = panels_shown().1;
+        let over = pos.filter(|p| app.canvas.rect.contains(*p)).and_then(|p| {
+            edge_at(strip, fx, p).filter(|e| timeline_shown || *e == Edge::FxLeft).or_else(|| picture_edge_at(pic, fx, p))
+        });
         let Some(edge) = over else { return None };
         if pressed && !egui::Popup::is_any_open(ctx) {
             let (ex, ey) = edge.at(g);

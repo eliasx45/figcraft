@@ -1781,7 +1781,9 @@ impl FigApp {
             // cover them, and back down when there's room (their slots stay where they are).
             let head = Rect::from_min_size(strip.min, vec2(strip.width(), strips::HEADER));
             let body = Rect::from_min_max(pos2(strip.min.x, head.max.y + 1.0), strip.max);
-            let quick = effectcraft_ui_egui::panels::quick_row::shown(&p.host, body);
+            // Fork: the Timeline hidden (`effectcraft.cardPanels.set`): only its header stays.
+            let timeline_shown = strips::panels_shown().1;
+            let quick = timeline_shown && effectcraft_ui_egui::panels::quick_row::shown(&p.host, body);
             let band = Rect::from_min_max(strip.min, pos2(strip.max.x, if quick { body.min.y + effectcraft_ui_egui::panels::quick_row::ROW_H } else { head.max.y }));
             let target = strips::lift_over(xf * band, &bar);
             let lifted = strips::ease_lift(ctx, id.with("lift"), target);
@@ -1827,7 +1829,7 @@ impl FigApp {
                             close = ui.button("×").on_hover_text("Close the Timeline").clicked();
                         });
                     });
-                    p.host.show(ui, body, fx);
+                    p.host.show(ui, timeline_shown.then_some(body), fx);
                     if let Some(foot) = footer {
                         magnification = viewer::viewer_bar(ui, &mut p.host, foot, shown);
                     }
