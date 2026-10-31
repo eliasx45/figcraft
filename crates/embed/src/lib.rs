@@ -62,6 +62,7 @@ use std::time::{Duration, Instant};
 pub use board::{BOARD_EXT, CardRef, NodeRef, OtherTabs, RoomReport, board_path};
 pub use eframe::{egui_wgpu, wgpu};
 pub use egui;
+pub use figcraft_ui_egui::effectcraft_ui::portals::{Kind as PortalKind, PortalFix, PortalRef};
 pub use keys::{MacKey, mac_modifiers};
 
 use egui_wgpu::capture::{CaptureReceiver, CaptureSender, CaptureState, capture_channel};
@@ -90,6 +91,10 @@ pub enum FigEvent {
     Selection { cards: Vec<CardRef>, nodes: Vec<NodeRef> },
     /// A click (press and release without a drag) on the canvas: the card under it, else the node.
     Clicked { card: Option<CardRef>, node: Option<NodeRef> },
+    /// The portals open on the canvas changed (one opened or closed): all of them now, back to front.
+    Portals { open: Vec<PortalRef> },
+    /// An edit made by hand in a portal (one gesture, one text commit): a hand fix to ask "why" about.
+    PortalFix(PortalFix),
 }
 
 /// What one frame asks of the host.
@@ -611,6 +616,12 @@ impl FigEmbedded {
         }
         if let Some((card, node)) = clicked {
             events.push(FigEvent::Clicked { card, node });
+        }
+        if let Some((list, fixes)) = with_app(figcraft_ui_egui::effectcraft_ui::portals::take_news) {
+            if let Some(open) = list {
+                events.push(FigEvent::Portals { open });
+            }
+            events.extend(fixes.into_iter().map(FigEvent::PortalFix));
         }
         events
     }

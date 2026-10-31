@@ -96,6 +96,12 @@ pub(crate) mod play;
 #[path = "effectcraft_nowgraphs.rs"]
 pub(crate) mod nowgraphs;
 
+/// Fork: portals, small floating windows over the canvas showing one card's EffectCraft Graph
+/// Editor, Timeline or text layers, live and editable (Ghostex's Editing Room).
+#[cfg(feature = "effectcraft-inproc")]
+#[path = "effectcraft_portals.rs"]
+pub mod portals;
+
 /// Fork: which EffectCraft holds which project (Ghostex's Editing control room): a card of such
 /// a project asks that EffectCraft for its live frames.
 #[path = "effectcraft_hosts.rs"]
@@ -468,6 +474,9 @@ pub struct Link {
     /// The Now graphs shelf beside the paused card ([`nowgraphs`]).
     #[cfg(feature = "effectcraft-inproc")]
     pub(crate) nowgraphs: nowgraphs::State,
+    /// Floating EffectCraft portals over the canvas ([`portals`]).
+    #[cfg(feature = "effectcraft-inproc")]
+    pub(crate) portals: portals::State,
 }
 
 impl Store {
@@ -917,6 +926,9 @@ pub(crate) struct CardBar {
     pub readout_right: f32,
     pub play: Pos2,
     pub second: Pos2,
+    /// Fork: the ◎ button (open the card as a portal, [`portals`]), left of play.
+    #[cfg_attr(not(feature = "effectcraft-inproc"), allow(dead_code))]
+    pub portal: Pos2,
 }
 
 /// The controls of a card whose picture shows in `pic` (`None` when it shows too small).
@@ -928,10 +940,11 @@ pub(crate) fn card_bar(pic: Rect) -> Option<CardBar> {
     let row = Rect::from_min_max(pos2(pic.min.x, cy - BUTTON - 2.0), pos2(pic.max.x, cy + BUTTON + 2.0));
     let second = pos2(pic.max.x - BUTTON, cy);
     let play = pos2(second.x - BUTTON * 2.0 - 4.0, cy);
-    let readout_right = play.x - BUTTON - 6.0;
+    let portal = pos2(play.x - BUTTON * 2.0 - 4.0, cy);
+    let readout_right = portal.x - BUTTON - 6.0;
     let track_end = readout_right - READOUT - 8.0;
     let track = (track_end - pic.min.x >= 40.0).then(|| Rect::from_min_max(pos2(pic.min.x, row.min.y), pos2(track_end, row.max.y)));
-    Some(CardBar { row, zone: Rect::from_min_max(row.min, pos2(pic.max.x, pic.min.y)), track, readout_right, play, second })
+    Some(CardBar { row, zone: Rect::from_min_max(row.min, pos2(pic.max.x, pic.min.y)), track, readout_right, play, second, portal })
 }
 
 /// Whether screen point `p` is on a card bar's button centred at `b`.
@@ -1106,6 +1119,11 @@ pub fn overlay(app: &FigApp, painter: &egui::Painter) {
                         Stroke::NONE,
                     ));
                 }
+                // Fork: ◎ opens the card as a portal (Graph / Layers / Text).
+                #[cfg(feature = "effectcraft-inproc")]
+                if hovered && let Some(b) = bar {
+                    portals::draw_button(painter, b.portal);
+                }
                 if hovered {
                     // Explode: four small boxes, the comps inside; lit while they are out (a
                     // press closes them).
@@ -1188,6 +1206,10 @@ pub(crate) fn panel_has_pointer(panel: &[Rect], hover: Option<Pos2>, held_from: 
 /// pinch, [`crate::canvas`], and pans with Space held).
 #[cfg(feature = "effectcraft-inproc")]
 pub(crate) fn panel_takes_pointer(app: &FigApp, ctx: &egui::Context, canvas_drag: bool) -> bool {
+    // Fork: a portal floats over everything on the canvas, the open Timeline included.
+    if !app.canvas.space_pan && portals::has_pointer(app, ctx, canvas_drag) {
+        return true;
+    }
     if app.canvas.space_pan || app.effectcraft.panel.as_ref().is_none_or(|p| !p.open) {
         return false;
     }
@@ -1251,6 +1273,12 @@ pub fn input(app: &mut FigApp, ctx: &egui::Context, pos: Pos2, hovered: bool, do
             let t = doc.node(id).and_then(|n| n.effectcraft.as_deref()).map(|c| app.effectcraft.shown.get(&id).copied().unwrap_or_else(|| c.still()));
             app.run("effectcraft.reveal", json!({"id": id, "time": t}));
         }
+        return true;
+    }
+    // Fork: ◎ on a card's bar: the portal menu.
+    #[cfg(feature = "effectcraft-inproc")]
+    if pressed && let Some((id, at)) = portals::button_at(app, pos) {
+        portals::open_menu(app, id, at);
         return true;
     }
     if pressed && let Some((id, play)) = button_at(app, &doc, page, pos) {
@@ -1738,6 +1766,13 @@ impl FigApp {
     /// it pans the canvas), ⌘S saves, the rest is EffectCraft's
     /// ([`crate::effectcraft_panel::EcHost::keys`]).
     pub(crate) fn effectcraft_panel_keys(&mut self, ctx: &egui::Context) {
+        // Fork: a portal with the keyboard takes its keys first ([`portals::keys`]).
+        if portals::keys(self, ctx) {
+            if let Some(p) = self.effectcraft.panel.as_mut() {
+                p.focused = false;
+            }
+            return;
+        }
         let Some(mut p) = self.effectcraft.panel.take() else { return };
         if let Some(dragged) = self.effectcraft.space_tap {
             let (down, held) = ctx.input(|i| (i.key_down(egui::Key::Space), i.pointer.any_down()));
@@ -1793,6 +1828,7 @@ impl FigApp {
         board::frame(self, ctx);
         strips::room_frame(self);
         cards::resolution_chips(self, ctx);
+        portals::frame(self, ctx);
         let Some(mut p) = self.effectcraft.panel.take() else {
             self.effectcraft.panel_rects = None;
             return;
@@ -1959,7 +1995,7 @@ impl FigApp {
         if !egui::Popup::is_any_open(ctx)
             && let Some(press) = ctx.input(|i| if i.pointer.any_pressed() { i.pointer.interact_pos() } else { None })
         {
-            p.focused = screen.iter().chain(card.as_ref()).any(|r| r.contains(press));
+            p.focused = !portals::contains(self, press) && screen.iter().chain(card.as_ref()).any(|r| r.contains(press));
             if p.focused {
                 let fx = fx_screen.is_some_and(|r| r.contains(press));
                 p.host.set_focus(if fx {
@@ -2199,7 +2235,12 @@ impl FigApp {
         }
         // (`>=`: the repaint asked for below lands right on the interval; with `>` it could
         // fall a hair short and wait for some other repaint)
-        let every = if self.effectcraft.panel.as_ref().is_some_and(|p| p.open) { REVISION_EDITING } else { REVISION_EVERY };
+        // Fork: the open Timeline and portals edit (only in the EffectCraft build).
+        #[cfg(feature = "effectcraft-inproc")]
+        let editing = self.effectcraft.panel.as_ref().is_some_and(|p| p.open) || !self.effectcraft.portals.is_empty();
+        #[cfg(not(feature = "effectcraft-inproc"))]
+        let editing = false;
+        let every = if editing { REVISION_EDITING } else { REVISION_EVERY };
         if !self.effectcraft.revision_out && now - self.effectcraft.revision_asked >= every {
             self.effectcraft.revision_asked = now;
             self.effectcraft.revision_out = self.effectcraft_send(io::Job::Revision);
