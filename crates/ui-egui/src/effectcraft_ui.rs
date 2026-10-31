@@ -3383,7 +3383,7 @@ mod io {
                 let is_poster = w.poster.is_some_and(|(_, pf)| pf == f);
                 let shower = native_frames();
                 let with = compositor(is_poster, shared, shower.is_some());
-                match w.snapshot.frame(w.comp_id, f, w.side, with) {
+                match w.snapshot.frame(w.comp_id, f, w.side, with, w.store.context) {
                     Ok(Picture::Png(bytes)) => {
                         match decode(ctx, format!("effectcraft-inproc-{}-{}-{}-{f}", w.comp_id, w.comp, w.side), &bytes) {
                             Some(tex) => got.push((f, FrameTex::Cpu(tex))),
@@ -3397,7 +3397,7 @@ mod io {
                         Some(id) => got.push((f, FrameTex::Native(NativeFrame::new(id, [width as usize, height as usize])))),
                         None => {
                             log::warn!("EffectCraft frame {f} of {}: the GPU frame couldn't be shown; on the CPU", w.comp);
-                            let cpu = w.snapshot.frame(w.comp_id, f, w.side, Compositor::Cpu).ok().and_then(|p| match p {
+                            let cpu = w.snapshot.frame(w.comp_id, f, w.side, Compositor::Cpu, w.store.context).ok().and_then(|p| match p {
                                 Picture::Png(bytes) => decode(ctx, format!("effectcraft-inproc-{}-{}-{}-{f}", w.comp_id, w.comp, w.side), &bytes),
                                 Picture::Native { .. } => None,
                             });

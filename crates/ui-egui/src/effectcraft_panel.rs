@@ -384,7 +384,7 @@ impl EcHost {
         let c = self.ec.session().project.comp(ItemId(id))?;
         let (w, h) = (c.width.max(1), c.height.max(1));
         let side = w.max(h).min(4096);
-        let figcraft_ec_inproc::Picture::Png(png) = snap.frame(id, frame, side, figcraft_ec_inproc::Compositor::Cpu).ok()? else { return None };
+        let figcraft_ec_inproc::Picture::Png(png) = snap.frame(id, frame, side, figcraft_ec_inproc::Compositor::Cpu, false).ok()? else { return None };
         let img = image::load_from_memory(&png).ok()?.to_rgb8();
         let px = ((x / f64::from(w)) * f64::from(img.width())).floor().clamp(0.0, f64::from(img.width().saturating_sub(1))) as u32;
         let py = ((y / f64::from(h)) * f64::from(img.height())).floor().clamp(0.0, f64::from(img.height().saturating_sub(1))) as u32;

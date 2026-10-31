@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock};
 
 use effectcraft_engine::Session;
 use effectcraft_engine::project::ItemId;
-use effectcraft_engine::render::{Accelerator, RenderOpts, Renderer};
+use effectcraft_engine::render::{Accelerator, ContextChain, RenderOpts, Renderer};
 use serde_json::{Value, json};
 
 use crate::{InProc, guarded};
@@ -136,8 +136,9 @@ impl Snapshot {
         s
     }
 
-    /// Render frame `frame` of comp `comp` with its longest side at most `max_side`.
-    pub fn frame(&self, comp: u64, frame: i64, max_side: u32, with: Compositor) -> Result<Picture, String> {
+    /// Render frame `frame` of comp `comp` with its longest side at most `max_side`; `context`:
+    /// as it sits in MAIN (render.frame's `context`), the presenter and BG under it.
+    pub fn frame(&self, comp: u64, frame: i64, max_side: u32, with: Compositor, context: bool) -> Result<Picture, String> {
         if !(0..=crate::MAX_FRAME).contains(&frame) {
             return Err("not a frame number".into());
         }
@@ -145,17 +146,33 @@ impl Snapshot {
         if with == Compositor::Gpu
             && let Some(gpu) = GPU.get()
         {
-            match guarded("gpu frame", || Ok(self.on_gpu(gpu, ItemId(comp), frame, side))) {
-                Ok(Some(p)) => return Ok(p),
-                Ok(None) => {}
-                Err(e) => log::warn!("EffectCraft GPU frame: {e}; on the CPU"),
+            let at = if context { self.in_main(ItemId(comp), frame) } else { Some((ItemId(comp), frame, None)) };
+            match at.map(|(cid, f, chain)| guarded("gpu frame", || Ok(self.on_gpu(gpu, cid, f, side, chain)))) {
+                Some(Ok(Some(p))) => return Ok(p),
+                Some(Ok(None)) | None => {}
+                Some(Err(e)) => log::warn!("EffectCraft GPU frame: {e}; on the CPU"),
             }
         }
-        self.on_cpu(comp, frame, side, with == Compositor::Cpu)
+        self.on_cpu(comp, frame, side, with == Compositor::Cpu, context)
+    }
+
+    /// Frame `frame` of scene `comp` in MAIN: MAIN's id, its frame and the chain of precomp
+    /// layers down to the scene (`None`: MAIN itself, a comp MAIN doesn't use, or out of range;
+    /// the CPU path then renders what render.frame does).
+    fn in_main(&self, comp: ItemId, frame: i64) -> Option<(ItemId, i64, Option<ContextChain>)> {
+        let (main_id, hops) = effectcraft_engine::precomp_time::in_main(&self.project, comp, None)?;
+        let (scene, main) = (self.project.comp(comp)?, self.project.comp(main_id)?);
+        let at = effectcraft_engine::precomp_time::up(&hops, scene.frame_rate.tick_of(frame).seconds());
+        let mf = (at * main.frame_rate.as_f64()).round() as i64;
+        if mf < 0 || main.frame_rate.tick_of(mf) >= main.duration {
+            return None;
+        }
+        let chain = ContextChain::new(&hops.iter().map(|h| (h.comp, h.layer)).collect::<Vec<_>>())?;
+        Some((main_id, mf, Some(chain)))
     }
 
     /// `None`: the GPU can't (the CPU renders it).
-    fn on_gpu(&self, gpu: &effectcraft_gpu::Gpu, cid: ItemId, frame: i64, side: u32) -> Option<Picture> {
+    fn on_gpu(&self, gpu: &effectcraft_gpu::Gpu, cid: ItemId, frame: i64, side: u32, context: Option<ContextChain>) -> Option<Picture> {
         let comp = self.project.comp(cid)?;
         let long = f64::from(comp.width.max(comp.height).max(1));
         let t = comp.frame_rate.tick_of(frame);
@@ -163,6 +180,7 @@ impl Snapshot {
             scale: (f64::from(side) / long).min(1.0),
             nested_switches: self.prefs.general.switches_affect_nested_comps,
             draft_shadows: self.prefs.three_d.realtime_shadows,
+            context,
             ..Default::default()
         };
         let mut r = Renderer::new(&self.project, self.footage.as_ref(), opts);
@@ -173,10 +191,12 @@ impl Snapshot {
         Some(Picture::Native { width: f.width, height: f.height, texture: Box::new(f.texture) })
     }
 
-    fn on_cpu(&self, comp: u64, frame: i64, side: u32, cache: bool) -> Result<Picture, String> {
+    fn on_cpu(&self, comp: u64, frame: i64, side: u32, cache: bool, context: bool) -> Result<Picture, String> {
         guarded("cpu frame", || {
             let mut s = self.session(cache);
-            let v = s.execute("render.frame", json!({"comp": comp, "frame": frame, "max_side": side, "base64": true})).map_err(|e| e.to_string())?;
+            let v = s
+                .execute("render.frame", json!({"comp": comp, "frame": frame, "max_side": side, "base64": true, "context": context}))
+                .map_err(|e| e.to_string())?;
             let png = v.get("png").and_then(Value::as_str).ok_or("no picture")?;
             use base64::Engine as _;
             base64::engine::general_purpose::STANDARD.decode(png.trim()).map(Picture::Png).map_err(|e| e.to_string())
