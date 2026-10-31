@@ -115,6 +115,10 @@ const BATCH: usize = 24;
 const IN_FLIGHT: usize = 2;
 /// Seconds before a frame EffectCraft is still rendering is asked for again.
 const REPOLL: f64 = 0.2;
+/// Fork: the same for the frame a card shows while it's refreshed after an edit. Elias, 31 Oct
+/// 2026: a layer deleted in a card's Timeline took "weirdly long" to leave the card; EffectCraft
+/// renders that one frame in ~0.1 s, so waiting [`REPOLL`] for it was most of the wait.
+const REPOLL_SHOWN: f64 = 0.05;
 /// Fork: seconds a frame stays pending without news before it is dropped (asked again if still
 /// wanted). Ghostex control room, 30 Oct 2026: frames answered `pending` for a store nothing
 /// asks for any more (a card scrolled away, the size before a zoom step, a request replaced in
@@ -128,6 +132,9 @@ const IN_FLIGHT_TIMEOUT: f64 = 10.0;
 /// thread, and it repainted the canvas four times a second while nothing changed; Ghostex
 /// control room, 30 Oct 2026).
 const REVISION_EVERY: f64 = 1.0;
+/// Fork: the same while a card's Timeline is open (Elias edits there, or in EffectCraft beside
+/// it, and watches the card): one host's round trip, only while editing (31 Oct 2026).
+const REVISION_EDITING: f64 = 0.25;
 /// Seconds before a frame that failed is asked for again.
 pub(crate) const FAILED_RETRY: f64 = 10.0;
 /// Seconds between attempts to reach an EffectCraft that wasn't running.
@@ -542,7 +549,13 @@ pub(crate) fn wants(s: &Store, f: i64, now: f64, rev: u64, headless: bool) -> bo
     let fresh = |x: &Slot| !stale && (x.rev >= rev || ((headless || file) && x.rev == 0));
     !(s.failed.get(&f).is_some_and(|t| now - t < FAILED_RETRY)
         || s.frames.get(&f).is_some_and(fresh)
-        || s.pending.get(&f).is_some_and(|t| now - t < REPOLL))
+        || s.pending.get(&f).is_some_and(|t| now - t < repoll(s, f, headless)))
+}
+
+/// How long frame `f` stays pending before it's asked again ([`REPOLL_SHOWN`] for the frame on
+/// screen while it's refreshed after an edit).
+fn repoll(s: &Store, f: i64, headless: bool) -> f64 {
+    if f == s.focus && s.refreshing(f, headless) { REPOLL_SHOWN } else { REPOLL }
 }
 
 /// Fork: what the cards' frame stores hold, for `ui.inspect` (`effectcraftFrames`): texture
@@ -2165,7 +2178,9 @@ impl FigApp {
             self.effectcraft.in_flight = 0;
         }
         if self.effectcraft.in_flight > 0 || waiting {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(REPOLL));
+            let headless = self.effectcraft.headless;
+            let shown = self.effectcraft.stores.values().any(|s| s.pending.contains_key(&s.focus) && s.refreshing(s.focus, headless));
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(if shown { REPOLL_SHOWN } else { REPOLL }));
         }
     }
 
@@ -2184,14 +2199,15 @@ impl FigApp {
         }
         // (`>=`: the repaint asked for below lands right on the interval; with `>` it could
         // fall a hair short and wait for some other repaint)
-        if !self.effectcraft.revision_out && now - self.effectcraft.revision_asked >= REVISION_EVERY {
+        let every = if self.effectcraft.panel.as_ref().is_some_and(|p| p.open) { REVISION_EDITING } else { REVISION_EVERY };
+        if !self.effectcraft.revision_out && now - self.effectcraft.revision_asked >= every {
             self.effectcraft.revision_asked = now;
             self.effectcraft.revision_out = self.effectcraft_send(io::Job::Revision);
             // Fork: and each live host's ([`hosts`]).
             if !self.effectcraft.host_revs_out && !hosts::live_hosts().is_empty() {
                 self.effectcraft.host_revs_out = self.effectcraft_send(io::Job::HostRevisions);
             }
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(REVISION_EVERY));
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(every));
         }
         let mut keep: HashSet<SoundKey> = HashSet::new();
         let ec = &self.session.effectcraft;
@@ -2218,6 +2234,10 @@ impl FigApp {
         // nothing playing (Ghostex control room, 30 Oct 2026).
         let transport = self.session.effectcraft.node;
         let sounds = |id: NodeId| Some(id) == playing || Some(id) == transport || Some(id) == caching;
+        // Fork: a card that isn't playing asks for its frames before its sound: on the one link
+        // thread the sound (MAIN's mix with In context) went first and held up the frame an edit
+        // changed (31 Oct 2026). The playing card keeps sound first, so its audio never starves.
+        let mut later: Vec<io::Job> = Vec::new();
         for (id, c, side, at) in order_by {
             if c.sound && sounds(*id) {
                 // The piece of sound at the playhead, and the next one while the card plays.
@@ -2235,7 +2255,12 @@ impl FigApp {
                     keep.insert(key.clone());
                     if !self.effectcraft.sounds.contains_key(&key) {
                         self.effectcraft.sounds.insert(key.clone(), SoundState::Loading);
-                        self.effectcraft_send(io::Job::Sound { key, comp: c.clone(), start: p.0, end: p.1 });
+                        let job = io::Job::Sound { key, comp: c.clone(), start: p.0, end: p.1 };
+                        if Some(*id) == playing {
+                            self.effectcraft_send(job);
+                        } else {
+                            later.push(job);
+                        }
                     }
                 }
             }
@@ -2307,6 +2332,9 @@ impl FigApp {
                 self.effectcraft.in_flight += 1;
                 self.effectcraft.in_flight_at = now;
             }
+        }
+        for job in later {
+            self.effectcraft_send(job);
         }
         // Sound pieces nobody is near any more go (a long card's would pile up).
         if self.effectcraft.sounds.len() > 12 {
