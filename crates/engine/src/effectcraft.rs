@@ -113,6 +113,13 @@ pub struct Span {
     pub speed: f64,
 }
 
+/// In context (fork): EffectCraft cards show their comp where it sits in MAIN (the presenter's
+/// footage under it, MAIN's voice), asked with `context: true`; MAIN itself and comps MAIN doesn't
+/// use come back as they are. On by default; `effectcraft.context` turns it off.
+/// CDXC:EffectcraftCards 2026-10-31 DECISION: Elias: "for me to review an animation, I need the
+/// footage and the audio inside my precomp", with no copy of them in each precomp.
+pub static IN_CONTEXT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 #[derive(Clone, Debug, Default)]
 pub struct Transport {
     /// The card the playhead is on.

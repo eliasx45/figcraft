@@ -64,6 +64,19 @@ pub fn specs() -> Vec<CommandSpec> {
             false,
             seek
         ),
+        spec!(
+            "effectcraft.context",
+            "EffectCraft cards in context",
+            "{on? (no `on`: toggles)}  scene cards show MAIN's footage and voice under them → {on}",
+            false,
+            |_, p| {
+                use std::sync::atomic::Ordering;
+                let flag = &crate::effectcraft::IN_CONTEXT;
+                let on = p.get("on").and_then(serde_json::Value::as_bool).unwrap_or(!flag.load(Ordering::Relaxed));
+                flag.store(on, Ordering::Relaxed);
+                Ok(serde_json::json!({"on": on}))
+            }
+        ),
         spec!("effectcraft.transport", "EffectCraft transport", "{} → {id, playing, time, frame}", false, |s, _| Ok(transport_json(s))),
         spec!(
             "effectcraft.explode",

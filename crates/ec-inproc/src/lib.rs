@@ -285,7 +285,8 @@ impl InProc {
                 continue;
             }
             rendered += 1;
-            let r = self.session.execute("render.frame", json!({"comp": cid.0, "frame": f, "max_side": side, "base64": true}));
+            let context = p.get("context").and_then(Value::as_bool).unwrap_or(false);
+            let r = self.session.execute("render.frame", json!({"comp": cid.0, "frame": f, "max_side": side, "base64": true, "context": context}));
             match r {
                 Ok(v) => match v.get("png").and_then(Value::as_str) {
                     Some(png) => out.push(json!({"frame": f, "w": v.get("width"), "h": v.get("height"), "png": png})),
@@ -325,7 +326,15 @@ fn audio_in(
     cid: ItemId,
     p: &Value,
 ) -> Result<Value, String> {
-    let (start, end) = span(p)?;
+    let (mut start, mut end) = span(p)?;
+    let mut cid = cid;
+    // In context: MAIN's mix where the comp sits in it (the reply's times stay the comp's).
+    if p.get("context").and_then(Value::as_bool) == Some(true)
+        && let Some((main, hops)) = effectcraft_engine::precomp_time::in_main(project, cid, None)
+    {
+        let at = effectcraft_engine::precomp_time::up(&hops, start);
+        (cid, end, start) = (main, at + (end - start) / effectcraft_engine::precomp_time::scale(&hops), at.max(0.0));
+    }
     let rate = p.get("rate").and_then(Value::as_u64).unwrap_or(48_000);
     if !RATES.contains(&rate) {
         return Err(format!("`rate` must be {} to {} Hz", RATES.start(), RATES.end()));

@@ -161,11 +161,18 @@ pub(crate) struct StoreKey {
     /// The card's project: setting another one is another store (its frames are asked afresh).
     project: String,
     side: u32,
+    /// In context (fork, `effectcraft.context`): the comp as it sits in MAIN.
+    context: bool,
+}
+
+/// Whether cards show their comp in context (MAIN's footage and voice under it).
+pub(crate) fn in_context() -> bool {
+    figcraft_engine::effectcraft::IN_CONTEXT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 impl StoreKey {
     pub(crate) fn of(c: &EcComp, side: u32) -> StoreKey {
-        StoreKey { comp: c.comp.clone(), comp_id: c.comp_id, project: c.project.clone(), side }
+        StoreKey { comp: c.comp.clone(), comp_id: c.comp_id, project: c.project.clone(), side, context: in_context() }
     }
     pub(crate) fn same_comp(&self, c: &EcComp) -> bool {
         self.comp == c.comp && self.comp_id == c.comp_id && self.project == c.project
@@ -358,7 +365,7 @@ impl Store {
 
 /// Comp, comp id, start and end (milliseconds), project (two projects may have a comp of the same
 /// name and id: the control room shows both).
-type SoundKey = (String, u64, i64, i64, String);
+type SoundKey = (String, u64, i64, i64, String, bool);
 
 enum SoundState {
     Loading,
@@ -809,7 +816,7 @@ pub(crate) fn sound_window(c: &EcComp, t: f64) -> (f64, f64) {
 }
 
 fn sound_key(c: &EcComp, w: (f64, f64)) -> SoundKey {
-    (c.comp.clone(), c.comp_id, ms(w.0), ms(w.1), c.project.clone())
+    (c.comp.clone(), c.comp_id, ms(w.0), ms(w.1), c.project.clone(), in_context())
 }
 
 /// The edit time (timeline seconds) the shared playhead is at: the playing card's, else the
@@ -2971,7 +2978,7 @@ mod io {
                 }),
                 Job::Frames { store, comp, frames, side, poster } => self.frames(store, &comp, frames, side, poster),
                 Job::Sound { key, comp, start, end } => {
-                    let p = json!({"comp": comp_ref(&comp), "start": start, "end": end, "rate": 48_000});
+                    let p = json!({"comp": comp_ref(&comp), "start": start, "end": end, "rate": 48_000, "context": key.5});
                     let sound = match self.call("figcraft.audio", p)? {
                         Ok(v) if v.get("silent").and_then(Value::as_bool) != Some(true) => b64(v.get("wav"))
                             .and_then(|bytes| figcraft_audio::open(&format!("{}.wav", comp.comp), Arc::from(bytes.as_slice())).ok())
@@ -3003,7 +3010,7 @@ mod io {
             let (mut got, mut pending, mut failed, mut poster_bytes) = (Vec::new(), Vec::new(), Vec::new(), None);
             let name = |f: i64| format!("effectcraft-{}-{}-{side}-{f}", comp.comp_id, comp.comp);
             if !self.legacy {
-                let p = json!({"comp": comp_ref(comp), "frames": frames, "maxSide": side});
+                let p = json!({"comp": comp_ref(comp), "frames": frames, "maxSide": side, "context": store.context});
                 match self.call("figcraft.frames", p)? {
                     Ok(v) => {
                         let revision = v.get("revision").and_then(Value::as_u64).unwrap_or(0);
