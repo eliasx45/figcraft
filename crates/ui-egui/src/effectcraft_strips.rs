@@ -919,9 +919,15 @@ pub(crate) fn resize_picture(doc: &mut Document, page: NodeId, card: NodeId, pic
     if !ok || doc.node(card)?.effectcraft.is_none() {
         return None;
     }
+    // The Timeline's height follows the picture until it's dragged: keep the one it has now.
+    let b = doc.world_bounds(card)?;
+    let (_, th) = open_size_k(b.width(), b.height(), k, None, asked_height(doc, card));
     {
         let n = doc.get_mut(card).ok()?;
         n.plugin_data.entry(PANEL_K_KEY.into()).or_insert_with(|| format!("{k:.6}"));
+        if th.is_finite() && th > 0.0 {
+            n.plugin_data.entry(HEIGHT_KEY.into()).or_insert_with(|| format!("{th:.1}"));
+        }
         n.width = pic.width();
         n.height = pic.height();
     }

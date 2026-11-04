@@ -271,13 +271,14 @@ fn text_typed_on_the_card_lands_in_the_comp() {
 /// Shapes one frame paints over the card at zoom 4 (`with`: the tools run).
 fn painted(ctx: &egui::Context, h: &mut EcHost, with: bool) -> usize {
     let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
-    ctx.run_ui(input, |ui| {
+    let mut out = ctx.run_ui(input, |ui| {
         if with {
             let _ = vh::tools(h, ui, card(4.0), vh::Options { id: egui::Id::new("card"), space_pan: false });
         }
-    })
-    .shapes
-    .len()
+    });
+    // epaint 0.36 panics when a frame's texture changes are dropped unapplied.
+    out.textures_delta.clear();
+    out.shapes.len()
 }
 
 /// Nothing goes over the card until a guide or grid is turned on: EffectCraft's keys (through
@@ -302,7 +303,9 @@ fn guides_and_grids_show_on_the_card_only_while_on() {
     // Overlays alone (the tools sitting out) draw the same things.
     vh::toggle_grid_option(&mut h, 2);
     let input = egui::RawInput::default();
-    let shapes = ctx.run_ui(input, |ui| vh::view_overlays(&mut h, ui, card(4.0))).shapes.len();
+    let mut out = ctx.run_ui(input, |ui| vh::view_overlays(&mut h, ui, card(4.0)));
+    out.textures_delta.clear();
+    let shapes = out.shapes.len();
     assert!(shapes > 0, "the grid while the tools sit out");
     vh::toggle_grid_option(&mut h, 2);
     assert!(!vh::grid_options_on(&h));

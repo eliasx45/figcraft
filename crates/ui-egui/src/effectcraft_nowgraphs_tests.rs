@@ -144,12 +144,13 @@ fn a_key_drag_is_one_undo_step_and_the_listing_follows_the_move() {
     let l = list(&mut h);
     let g = l.graphs[0].clone();
     assert_eq!(g.keys(), [0.4, 1.2]);
-    // Drag the second key from 1.2 s to 1.5 s, frame by frame, one undo key.
-    for t in [1.28, 1.36, 1.5] {
+    // Drag the second key from 1.2 s to 1.52 s, frame by frame (25 fps: 1.5 s is no frame and
+    // snaps to 1.48), one undo key.
+    for t in [1.28, 1.36, 1.52] {
         h.run_engine(&ctx, "nowGraphs.moveKey", move_call(l.comp, &g, 1, t, "nowgraphs-drag-7")).unwrap();
     }
     let g2 = list(&mut h).graphs[0].clone();
-    assert!((g2.end - 1.5).abs() < 0.01, "{g2:?}");
+    assert!((g2.end - 1.52).abs() < 0.01, "{g2:?}");
     assert!((g2.start - 0.4).abs() < 0.01);
     h.invoke(&ctx, "edit.undo", json!({})).unwrap();
     let g3 = list(&mut h).graphs[0].clone();
