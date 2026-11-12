@@ -104,12 +104,30 @@ pub fn guard(app: &mut FigApp, ctx: &Context, f: impl FnOnce(&mut FigApp)) {
     }
 }
 
-/// Control-channel input events (`ui.input`) for the window `viewport` draws next.
+/// Control-channel input events (`ui.input`) for the window `viewport` draws next (those with a
+/// position that isn't a number are left out: [`finite`]).
 pub fn take_input(app: &mut FigApp, viewport_id: ViewportId) -> Vec<egui::Event> {
-    match app.windows.list.iter_mut().find(|w| viewport(w.id) == viewport_id) {
+    let mut events = match app.windows.list.iter_mut().find(|w| viewport(w.id) == viewport_id) {
         Some(w) => std::mem::take(&mut w.pane.control_input),
         None if viewport_id == ViewportId::ROOT => std::mem::take(&mut app.control_input),
         None => Vec::new(),
+    };
+    events.retain(finite);
+    events
+}
+
+/// Whether input event `e` is safe to hand to egui: a pointer, wheel, zoom or touch event whose
+/// numbers are NaN or infinite is not (egui keeps the position and compares it every frame, which
+/// panics in a debug build and poisons the pointer's speed in any). Everything that puts events
+/// into a frame drops those: the control channel ([`take_input`]) and the embed's host.
+pub fn finite(e: &egui::Event) -> bool {
+    use egui::Event;
+    match e {
+        Event::PointerMoved(p) | Event::PointerButton { pos: p, .. } => p.x.is_finite() && p.y.is_finite(),
+        Event::Touch { pos, force, .. } => pos.x.is_finite() && pos.y.is_finite() && force.is_none_or(f32::is_finite),
+        Event::MouseMoved(d) | Event::MouseWheel { delta: d, .. } => d.x.is_finite() && d.y.is_finite(),
+        Event::Zoom(z) | Event::Rotate(z) => z.is_finite(),
+        _ => true,
     }
 }
 

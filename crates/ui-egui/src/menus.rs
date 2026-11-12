@@ -1623,10 +1623,20 @@ mod effectcraft_clipboard_tests {
         let clipboard = Arc::new(Mutex::new(String::new()));
         let mut app = FigApp::new(figcraft_engine::Session::new(), Box::new(Clipboard(clipboard.clone())));
         let created = app.run("text.create", json!({"text": "Plain 😀 text"})).unwrap();
+        let text = figcraft_doc::NodeId(created["id"].as_u64().unwrap());
+        let shape = app.run("shape.rectangle", json!({"width": 40, "height": 20})).unwrap();
+        // Artwork (the text with a shape): SVG with the editable data, its warnings kept quiet.
+        app.session.set_selection(vec![text, figcraft_doc::NodeId(shape["id"].as_u64().unwrap())]);
         app.ui.toast = None;
         invoke(&mut app, "edit.copy");
         assert!(!native_payload(&clipboard.lock().unwrap())["warnings"].as_array().unwrap().is_empty());
         assert!(app.ui.toast.is_none());
+        // Text layers alone copy as their text (#808, 18 Oct: before, they were artwork too).
+        app.session.set_selection(vec![text]);
+        invoke(&mut app, "edit.copy");
+        assert_eq!(*clipboard.lock().unwrap(), "Plain 😀 text");
+        // And so does the text being edited.
+        *clipboard.lock().unwrap() = "stale".into();
         app.run("text.edit.begin", json!({"id": created["id"]}));
         invoke(&mut app, "edit.copy");
         assert_eq!(*clipboard.lock().unwrap(), "Plain 😀 text");

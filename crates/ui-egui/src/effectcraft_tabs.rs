@@ -36,7 +36,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use effectcraft_ui_egui::automation::Registry;
@@ -147,7 +147,7 @@ pub(crate) fn library(host: &mut EcHost, ui: &mut egui::Ui, rect: Rect) {
     let dir = if cfg!(test) { None } else { motion_library::user_settings_dir() };
     motion_library::hosted_setup(host.session_mut(), dir);
     // The plug's requests repaint this context.
-    if let Some(b) = BRIDGE.get().and_then(Option::as_ref)
+    if let Some(b) = bridge()
         && let Ok(mut c) = b.ctx.lock()
     {
         *c = Some(ui.ctx().clone());
@@ -174,18 +174,23 @@ pub(crate) struct MarkerShown {
     pub(crate) draft: MarkerDraft,
 }
 
-/// The dialog shown (one at a time; `TimelineHost::request_dialog` has no egui context to keep
-/// it in).
-static MARKER: Mutex<Option<MarkerShown>> = Mutex::new(None);
+thread_local! {
+    /// The dialog shown (one at a time; `TimelineHost::request_dialog` has no egui context to
+    /// keep it in). The UI thread's own: asked for, drawn and answered there, and another app
+    /// on another thread (each test is one) has its own.
+    static MARKER: std::cell::RefCell<Option<MarkerShown>> = const { std::cell::RefCell::new(None) };
+}
 
 pub(crate) fn marker_shown() -> Option<MarkerShown> {
-    MARKER.lock().ok().and_then(|m| m.clone())
+    MARKER.with(|m| m.try_borrow().ok().and_then(|m| m.clone()))
 }
 
 fn set_marker(m: Option<MarkerShown>) {
-    if let Ok(mut g) = MARKER.lock() {
-        *g = m;
-    }
+    MARKER.with(|c| {
+        if let Ok(mut g) = c.try_borrow_mut() {
+            *g = m;
+        }
+    });
 }
 
 /// A dialog EffectCraft's panels ask the Timeline's host for (`EcHost::request_dialog`): the
@@ -263,12 +268,22 @@ struct Bridge {
     ctx: Mutex<Option<egui::Context>>,
 }
 
-static BRIDGE: OnceLock<Option<Arc<Bridge>>> = OnceLock::new();
+thread_local! {
+    /// The UI thread's bridge: the plug's requests are answered by the app that gave it the
+    /// port, never by another app on another thread (each test is one: a frame of any of them
+    /// took the request meant for one).
+    static BRIDGE: std::cell::OnceCell<Option<Arc<Bridge>>> = const { std::cell::OnceCell::new() };
+}
+
+/// The bridge, once [`bridge_port`] has opened it.
+fn bridge() -> Option<Arc<Bridge>> {
+    BRIDGE.with(|b| b.get().cloned().flatten())
+}
 
 /// The port the Motion Library's plug reaches the open Timeline's session through
 /// (`TimelineHost::library_port`); opened the first time it's asked (127.0.0.1 only).
 pub(crate) fn bridge_port() -> Option<u16> {
-    BRIDGE.get_or_init(start).as_ref().map(|b| b.port)
+    BRIDGE.with(|b| b.get_or_init(start).as_ref().map(|b| b.port))
 }
 
 fn start() -> Option<Arc<Bridge>> {
@@ -332,7 +347,7 @@ fn answer(b: &Bridge, req: &Value) -> Result<Value, String> {
 /// Run the plug's queued requests on the open Timeline's host (its undo, read-only guard, mirror
 /// and card refresh, as any edit there).
 pub(crate) fn serve(app: &mut FigApp, ctx: &egui::Context) {
-    let Some(b) = BRIDGE.get().and_then(Option::as_ref) else { return };
+    let Some(b) = bridge() else { return };
     let jobs: Vec<Job> = match b.jobs.lock() {
         Ok(mut q) => {
             let n = q.len().min(PER_FRAME);

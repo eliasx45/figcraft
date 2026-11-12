@@ -312,7 +312,18 @@ fn pointer_input_over_the_panel_never_reaches_the_canvas() {
     let (_, rects) = u.app.effectcraft.panel_rects.clone().expect("the Timeline drew");
     let rect = rects[0];
     let card_r = crate::effectcraft_ui::screen_rect(&u.app, u.app.session.doc().unwrap(), card).unwrap();
-    assert!(rect.min.y > card_r.max.y && (rect.min.x - card_r.min.x).abs() < 1.0, "the Timeline hangs under its card");
+    // Effect Controls sit left of the picture, as tall as it, and the Timeline spans under both
+    // (AE's Standard workspace, cae241f0, 29 Oct; before, the Timeline began at the card's left
+    // edge with Effect Controls on its right).
+    let fx = rects[1];
+    assert!(
+        fx.max.x <= card_r.min.x && (fx.min.y - card_r.min.y).abs() < 1.0,
+        "Effect Controls sit left of the picture, top-aligned: {fx:?} / {card_r:?}"
+    );
+    assert!(
+        rect.min.y > card_r.max.y && (rect.max.x - card_r.max.x).abs() < 1.0 && (rect.min.x - fx.min.x).abs() < 1.0,
+        "the Timeline hangs under its card and Effect Controls: {rect:?} / {card_r:?}"
+    );
     // Click away first (on the canvas beside the card): the panel gives up the keyboard.
     let canvas_spot = pos2(u.app.canvas.rect.min.x + 5.0, u.app.canvas.rect.min.y + 5.0);
     u.button(canvas_spot, true);
@@ -344,6 +355,11 @@ fn pointer_input_over_the_panel_never_reaches_the_canvas() {
         phase: egui::TouchPhase::Move,
         modifiers: Default::default(),
     }]);
+    // egui eases a wheel step out over the next frames (its last 1 % comes after 0.2 s) and gives
+    // each part to what the pointer is over by then: the pointer stays here until it has run out.
+    for _ in 0..40 {
+        u.frame(vec![]);
+    }
     // A drag out of the Timeline, let go over the canvas.
     u.drag_to(row, canvas_spot);
     u.button(canvas_spot, false);

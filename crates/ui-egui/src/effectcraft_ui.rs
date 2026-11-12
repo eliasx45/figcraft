@@ -1785,7 +1785,12 @@ impl FigApp {
                 }
             }
         }
-        if p.open && p.focused {
+        // A dialog over the Timeline (Pre-compose, Solid Settings, Composition Settings, the
+        // marker's, New Composition) has the keyboard: EffectCraft's keymap sits out, as it does
+        // under its own dialogs (its Escape is Switch to Last 3D View, which took the dialog's
+        // Cancel).
+        let dialog = dialogs::is_open(ctx) || menu::dialog_open(ctx) || project::dialog_open(ctx) || project::tabs::marker_shown().is_some();
+        if p.open && p.focused && !dialog {
             let mut save = false;
             for a in p.host.keys(ctx) {
                 match a {
@@ -1910,7 +1915,10 @@ impl FigApp {
             // Fork: the Timeline hidden (`effectcraft.cardPanels.set`): only its header stays.
             let timeline_shown = strips::panels_shown().1;
             let quick = timeline_shown && effectcraft_ui_egui::panels::quick_row::shown(&p.host, body);
-            let band = Rect::from_min_max(strip.min, pos2(strip.max.x, if quick { body.min.y + effectcraft_ui_egui::panels::quick_row::ROW_H } else { head.max.y }));
+            let band = Rect::from_min_max(
+                strip.min,
+                pos2(strip.max.x, if quick { body.min.y + effectcraft_ui_egui::panels::quick_row::ROW_H } else { head.max.y }),
+            );
             let target = strips::lift_over(xf * band, &bar);
             let lifted = strips::ease_lift(ctx, id.with("lift"), target);
             let up = lifted / xf.scaling;

@@ -344,7 +344,10 @@ pub(crate) fn claim_drops(app: &FigApp, ctx: &egui::Context) -> Vec<PathBuf> {
         return Vec::new();
     }
     let at = at.unwrap_or_default();
-    ctx.data_mut(|d| d.insert_temp(drop_id(), FileDrop { paths, at, shift, alt, to, pass: ctx.cumulative_pass_nr() }));
+    // Read before the write below: egui's lock isn't re-entrant (asked for inside `data_mut`,
+    // the pass number froze the app for good on every drop over a card).
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(drop_id(), FileDrop { paths, at, shift, alt, to, pass }));
     taken
 }
 
@@ -404,6 +407,8 @@ pub(crate) fn drop_files(app: &mut FigApp, ctx: &egui::Context, d: FileDrop) -> 
             }
             p.host.set_time(time);
             params["addToComp"] = json!(true);
+            // Said outright: without a time EffectCraft starts the layer at the comp's start.
+            params["time"] = json!(time);
             params["position"] = json!([u * f64::from(c.width), v * f64::from(c.height)]);
             import(&mut p.host, ctx, params)
         }
@@ -539,7 +544,6 @@ pub(crate) fn open_dialog(app: &FigApp, ctx: &egui::Context, to: Target) {
 }
 
 /// Whether the New Composition dialog is open.
-#[cfg(test)]
 pub(crate) fn dialog_open(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<Dialog>(dialog_id())).is_some()
 }

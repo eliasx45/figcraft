@@ -483,6 +483,10 @@ impl FigEmbedded {
 
     /// One input event, in points relative to the view's top-left corner.
     pub fn push(&mut self, event: egui::Event) {
+        // A position that isn't a number (a host's bad arithmetic) never reaches egui.
+        if !figcraft_ui_egui::windows::finite(&event) {
+            return;
+        }
         match &event {
             egui::Event::ModifiersChanged(m) => self.modifiers = *m,
             egui::Event::Key { modifiers, .. } | egui::Event::MouseWheel { modifiers, .. } => self.modifiers = *modifiers,

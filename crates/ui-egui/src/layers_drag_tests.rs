@@ -41,8 +41,10 @@ impl Ui {
 
     /// One frame of `raw` input (files dropped on or hovered over the window, say), on the test
     /// screen and clock.
-    pub(crate) fn frame_raw(&mut self, raw: RawInput) -> egui::FullOutput {
+    pub(crate) fn frame_raw(&mut self, mut raw: RawInput) -> egui::FullOutput {
         self.time += 1.0 / 60.0;
+        // As the app's own input paths (the control channel, the embed's host).
+        raw.events.retain(crate::windows::finite);
         let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))), time: Some(self.time), ..raw };
         let app = &mut self.app;
         let mut out = self.ctx.run_ui(input, |ui| app.ui(ui));

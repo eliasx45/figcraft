@@ -76,7 +76,6 @@ pub(crate) fn open_menu(ctx: &egui::Context) -> Option<Open> {
 }
 
 /// Whether Composition Settings is open.
-#[cfg(test)]
 pub(crate) fn dialog_open(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<CompDialog>(dialog_id())).is_some()
 }
@@ -125,9 +124,14 @@ pub(crate) fn claims(app: &FigApp, pos: Pos2, mods: egui::Modifiers) -> bool {
 }
 
 /// What is under `pos` is the canvas (or the card's viewer tools over it), not a panel or a
-/// window over the canvas.
+/// window over the canvas. The Timeline's own area counts as the canvas here: it is one area
+/// around Effect Controls (left of the picture), the viewer bar and the Timeline (under it), so
+/// its rectangle spans the picture between them; [`over_card`] has already ruled out the parts
+/// it draws.
 fn on_canvas_layer(ctx: &egui::Context, pos: Pos2) -> bool {
-    ctx.layer_id_at(pos).is_none_or(|l| l.order == egui::Order::Background || l.id == egui::Id::new("effectcraft_card_tools"))
+    ctx.layer_id_at(pos).is_none_or(|l| {
+        l.order == egui::Order::Background || l.id == egui::Id::new("effectcraft_card_tools") || l.id == egui::Id::new("effectcraft_canvas_timeline")
+    })
 }
 
 /// One frame: a right-click on the card opens the menu, the open menu draws and runs what was

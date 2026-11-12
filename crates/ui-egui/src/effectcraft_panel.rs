@@ -292,9 +292,14 @@ impl EcHost {
                 (egui::Modifiers::COMMAND, egui::Key::Z, "edit.undo"),
             ] {
                 // ⌘Y is EffectCraft's New Solid (its default keymap): redo only when its keymap
-                // leaves ⌘Y free.
+                // leaves ⌘Y free, and only ⌘Y itself (⌘⇧Y is Layer Settings: egui's key match
+                // lets extra Shift and Alt through).
                 if k == egui::Key::Y
-                    && (!ctx.input(|i| i.key_pressed(k))
+                    && (!ctx.input(|i| {
+                        i.events.iter().any(|e| {
+                            matches!(e, egui::Event::Key { key: egui::Key::Y, pressed: true, modifiers, .. } if modifiers.command && !modifiers.shift && !modifiers.alt)
+                        })
+                    })
                         || self.ec.session().shortcuts().bindings().iter().any(|(s, b)| *s == "Cmd+Y" && b.command != "edit.redo"))
                 {
                     continue;
@@ -384,7 +389,9 @@ impl EcHost {
         let c = self.ec.session().project.comp(ItemId(id))?;
         let (w, h) = (c.width.max(1), c.height.max(1));
         let side = w.max(h).min(4096);
-        let figcraft_ec_inproc::Picture::Png(png) = snap.frame(id, frame, side, figcraft_ec_inproc::Compositor::Cpu, false).ok()? else { return None };
+        let figcraft_ec_inproc::Picture::Png(png) = snap.frame(id, frame, side, figcraft_ec_inproc::Compositor::Cpu, false).ok()? else {
+            return None;
+        };
         let img = image::load_from_memory(&png).ok()?.to_rgb8();
         let px = ((x / f64::from(w)) * f64::from(img.width())).floor().clamp(0.0, f64::from(img.width().saturating_sub(1))) as u32;
         let py = ((y / f64::from(h)) * f64::from(img.height())).floor().clamp(0.0, f64::from(img.height().saturating_sub(1))) as u32;

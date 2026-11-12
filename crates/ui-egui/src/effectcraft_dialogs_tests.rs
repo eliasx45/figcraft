@@ -246,7 +246,11 @@ fn the_card_menu_entry_point_opens_the_cards_timeline_and_its_dialog() {
     super::request(&mut u.app, Some(card), Which::Precompose).unwrap();
     assert!(u.app.effectcraft.panel.as_ref().unwrap().open, "the card's Timeline opened");
     assert!(shown(&u.ctx).is_some());
+    // The dialog draws, then Escape (egui's modal takes Escape from its second frame on).
+    u.frame(vec![]);
     escape(&mut u);
+    u.frame(vec![]);
+    assert!(shown(&u.ctx).is_none(), "Escape cancels");
     // Nothing selected: an error to show, no dialog.
     host(&mut u).session_mut().state.selected_layers.clear();
     assert!(super::request(&mut u.app, Some(card), Which::Precompose).is_err());

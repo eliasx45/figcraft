@@ -171,6 +171,11 @@ pub(crate) fn shown(ctx: &egui::Context) -> Option<Shown> {
     ctx.data(|d| d.get_temp::<Shown>(shown_id()))
 }
 
+/// Whether a dialog is open (no copy of it: the Layer Style dialog holds the project).
+pub(crate) fn is_open(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp_raw(egui::util::id_type_map::RawKey::new::<Shown>(shown_id())).is_some())
+}
+
 /// Take the dialog out for the frame (no copy: the Layer Style dialog holds the project).
 fn take_shown(ctx: &egui::Context) -> Option<Shown> {
     ctx.data_mut(|d| d.remove_temp::<Shown>(shown_id()))
