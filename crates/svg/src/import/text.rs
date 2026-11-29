@@ -62,7 +62,10 @@ fn generic(name: &str) -> Option<&'static [&'static str]> {
     Some(match name.to_ascii_lowercase().as_str() {
         "serif" => &["Times New Roman", "Times", "Georgia", "Noto Serif", "DejaVu Serif", "Liberation Serif"],
         "monospace" => &["Menlo", "Consolas", "Courier New", "Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono"],
-        "sans-serif" | "cursive" | "fantasy" | "system-ui" => SANS,
+        "sans-serif" | "cursive" | "fantasy" => SANS,
+        // The platform's interface font, as browsers draw it (Mermaid diagrams and web pages name
+        // it first): on a Mac, San Francisco. Elsewhere the families after it in the list apply.
+        "system-ui" | "-apple-system" | "blinkmacsystemfont" | "ui-sans-serif" => &["SF Pro", "SF Pro Text", "System Font"],
         _ => return None,
     })
 }
@@ -199,7 +202,9 @@ pub(crate) fn text(cx: &mut Ctx, t: &usvg::Text, parent: NodeId, base: Affine, d
         if spans.is_empty() {
             continue;
         }
-        let line = Line { x, y, anchor: chunk.anchor(), text: text.to_string(), spans };
+        // The baseline the chunk's first span asks for, below its `y`.
+        let shift = chunk.spans().first().zip(spans.first()).map_or(0.0, |(sp, (.., st))| baseline_shift(sp, st));
+        let line = Line { x, y: y + shift, anchor: chunk.anchor(), text: text.to_string(), spans };
         // The next chunk without its own x continues where this one ends.
         if chunks.get(i + 1).is_some_and(|c| c.x().is_none()) {
             let width = figcraft_text::layout(&text_data(std::slice::from_ref(&line), s), None, None).width / s;
@@ -226,6 +231,55 @@ pub(crate) fn text(cx: &mut Ctx, t: &usvg::Text, parent: NodeId, base: Affine, d
         }
         i = j;
     }
+}
+
+/// How far below the `y` it is drawn at a span's alphabetic baseline sits (text units), for its
+/// `dominant-baseline` or `alignment-baseline` (`central`: the middle of the em box on `y`, as
+/// Mermaid centres labels) and `baseline-shift`. Font metrics as browsers use them, from the face
+/// FigCraft draws with (`style`); the factors are Chrome's (and usvg's) for fonts without a `BASE`
+/// table.
+fn baseline_shift(sp: &usvg::TextSpan, style: &TextStyle) -> f64 {
+    use usvg::{AlignmentBaseline as A, BaselineShift, DominantBaseline as D};
+    let size = f64::from(sp.font_size().get());
+    let face = figcraft_text::fontdb::find_face(&style.font_family, &style.font_style);
+    let (ascent, descent, x_height) = face.map_or((0.9, 0.25, 0.5), |f| {
+        let em = f.upem.max(1.0);
+        (f.ascent / em, f.descent.abs() / em, f.x_height / em)
+    });
+    let align = match sp.alignment_baseline() {
+        A::Auto => match sp.dominant_baseline() {
+            D::Ideographic => A::Ideographic,
+            D::Hanging => A::Hanging,
+            D::Mathematical => A::Mathematical,
+            D::Central => A::Central,
+            D::Middle => A::Middle,
+            D::TextAfterEdge => A::TextAfterEdge,
+            D::TextBeforeEdge => A::TextBeforeEdge,
+            D::Auto | D::UseScript | D::NoChange | D::ResetSize | D::Alphabetic => A::Auto,
+        },
+        a => a,
+    };
+    let em = match align {
+        A::Auto | A::Baseline | A::Alphabetic => 0.0,
+        A::BeforeEdge | A::TextBeforeEdge => ascent,
+        A::Middle => x_height / 2.0,
+        A::Central => (ascent - descent) / 2.0,
+        A::AfterEdge | A::TextAfterEdge | A::Ideographic => -descent,
+        A::Hanging => ascent * 0.8,
+        A::Mathematical => ascent / 2.0,
+    };
+    let shifted: f64 = sp
+        .baseline_shift()
+        .iter()
+        .map(|b| match b {
+            BaselineShift::Baseline => 0.0,
+            BaselineShift::Subscript => 0.2 * size,
+            BaselineShift::Superscript => -0.34 * size,
+            BaselineShift::Number(n) => -f64::from(*n),
+        })
+        .sum();
+    let out = em * size + shifted;
+    if out.is_finite() { out } else { 0.0 }
 }
 
 /// The text of `lines` (one per line, stacked at their pitch; `s`: their scale): characters, the

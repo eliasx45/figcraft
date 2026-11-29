@@ -18,6 +18,7 @@
 
 mod budget;
 mod fx;
+mod html;
 mod paint;
 mod shape;
 mod text;
@@ -28,6 +29,10 @@ mod budget_tests;
 mod fx_tests;
 #[cfg(test)]
 mod hostile_tests;
+#[cfg(test)]
+mod html_tests;
+#[cfg(test)]
+mod mermaid_tests;
 #[cfg(test)]
 mod paint_tests;
 #[cfg(test)]
@@ -41,6 +46,7 @@ use figcraft_color::{BlendMode, ImageScaleMode, Paint};
 use figcraft_doc::{Document, Effect, MaskType, Node, NodeId, NodeKind, StrokeAlign, StrokeCap, StrokeJoin, VectorNetwork, WindingRule};
 use figcraft_geom::{Affine, BezPath, Point, Rect, Shape};
 
+pub use html::{is_mermaid_svg, svg_in_html};
 use paint::Target;
 use shape::{Prim, length_scale, place};
 
@@ -444,6 +450,10 @@ pub(crate) fn stroke_props(s: &usvg::Stroke, k: f64) -> figcraft_doc::StrokeProp
         usvg::LineCap::Butt => StrokeCap::None,
     };
     let mut dashes: Vec<f64> = s.dasharray().unwrap_or(&[]).iter().map(|v| f64::from(*v) * k).collect();
+    // A pattern without gaps (`1, 0`, which Mermaid writes on solid arrowheads) is a solid line.
+    if dashes.iter().skip(1).step_by(2).all(|gap| *gap <= 0.0) {
+        dashes.clear();
+    }
     if !dashes.is_empty() {
         dashes = dash_offset(&dashes, f64::from(s.dashoffset()) * k, cap == StrokeCap::None).unwrap_or(dashes);
     }

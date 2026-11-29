@@ -229,3 +229,32 @@ fn text_without_colour_ink_keeps_its_outlines() {
     assert!(gid != 0, "Inter draws A");
     assert!(face.color_layers(gid).is_none() && face.color_bitmap(gid, &no_coords(), 32.0).is_none());
 }
+
+#[test]
+fn emoji_presentation_follows_unicode() {
+    // ✅ and ⬜ are emoji by default; ⚙ and 1 only with U+FE0F or as a keycap; U+FE0E keeps text.
+    let flags = |s: &str| {
+        let chars: Vec<char> = s.chars().collect();
+        let starts = crate::breaks::grapheme_starts(s);
+        crate::layout::emoji_clusters(&chars, &starts)
+    };
+    assert_eq!(flags("a\u{2705}\u{2B1C}"), [false, true, true]);
+    assert_eq!(flags("\u{2699}\u{2699}\u{FE0F}"), [false, true, true]);
+    assert_eq!(flags("1\u{FE0F}\u{20E3}2"), [true, true, true, false]);
+    assert_eq!(flags("\u{2705}\u{FE0E}"), [false, false]);
+    assert_eq!(flags("\u{1F464}\u{1F6E1}\u{FE0F}"), [true, true, true]);
+    assert!(flags("").is_empty());
+}
+
+#[test]
+fn emoji_sequences_in_plain_text_draw_from_a_colour_face() {
+    // Labels Mermaid diagrams carry: a check mark, a white square, a keycap digit, a gear with
+    // U+FE0F. Each is drawn in colour, not as a missing-glyph box or a one-colour symbol.
+    if emoji_face().is_none() {
+        return;
+    }
+    for s in ["\u{2705} done", "\u{2B1C} open", "1\u{FE0F}\u{20E3} first", "\u{2699}\u{FE0F} gear"] {
+        let l = layout(&TextData::new(s), None, None);
+        assert!(l.glyphs.iter().any(|g| g.color(1.0).is_some()), "{s:?} has colour ink");
+    }
+}

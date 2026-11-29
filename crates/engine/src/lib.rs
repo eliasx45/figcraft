@@ -75,7 +75,7 @@ pub mod widgets;
 pub use cmd::{CommandSpec, all_commands, find_command};
 pub use figcraft_collab;
 pub use figcraft_doc as doc;
-pub use figcraft_svg::looks_like_svg;
+pub use figcraft_svg::{is_mermaid_svg, looks_like_svg, svg_in_html};
 pub use tools::{PointerEvent, PointerKind, ToolId};
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -43,8 +43,9 @@ pub fn paste(app: &mut FigApp, event_text: Option<&str>, at: Option<(f64, f64)>)
     if crate::clipboard::paste(app, at.map_or(json!({}), |(x, y)| json!({"x": x, "y": y}))) {
         return;
     }
+    let html = app.services.clipboard_get_html();
     // Only HTML that holds readable design data takes this path; other HTML pastes as before.
-    if let Some(html) = app.services.clipboard_get_html().filter(|h| figcraft_engine::cmd::edit::design_clipboard_buffer(h).is_some()) {
+    if let Some(html) = html.as_deref().filter(|h| figcraft_engine::cmd::edit::design_clipboard_buffer(h).is_some()) {
         if dev_mode_refuses(app, "edit.paste") {
             return;
         }
@@ -63,12 +64,24 @@ pub fn paste(app: &mut FigApp, event_text: Option<&str>, at: Option<(f64, f64)>)
         }
         return;
     }
-    let sys_text = app.services.clipboard_get_text().or_else(|| event_text.map(str::to_string)).filter(|t| !t.is_empty());
-    let ours = sys_text.is_some() && sys_text == app.ui.last_copy;
     // ⌘V with the pointer on the canvas: what comes from another app lands centred on the pointer
     // (fork: Elias's choice), not in the middle of the view.
     let pointer = app.canvas.hovering.then_some(app.canvas.last_pointer).flatten().map(|p| (p.x, p.y));
     let (cx, cy) = at.or(pointer).or_else(|| app.session.ds().ok().map(|d| (d.view.cx, d.view.cy))).unwrap_or((0.0, 0.0));
+    // HTML carrying an SVG (a diagram OpenBot drew from a Mermaid block, another app's copy as
+    // SVG) imports as editable layers, as pasted SVG text does; its plain text (the diagram's
+    // source) is for apps that can't read it. When the SVG doesn't import, the text pastes.
+    if let Some(svg) = html.as_deref().and_then(figcraft_engine::svg_in_html) {
+        if dev_mode_refuses(app, "edit.paste") {
+            return;
+        }
+        let name = if figcraft_engine::is_mermaid_svg(&svg) { "Mermaid diagram.svg" } else { "Pasted SVG.svg" };
+        if import_svg_text(app, &svg, name, (cx, cy), at.is_none()) {
+            return;
+        }
+    }
+    let sys_text = app.services.clipboard_get_text().or_else(|| event_text.map(str::to_string)).filter(|t| !t.is_empty());
+    let ours = sys_text.is_some() && sys_text == app.ui.last_copy;
     if !ours {
         if let Some((png, w, h)) = clipboard_png(app) {
             if dev_mode_refuses(app, "edit.paste") {
@@ -100,12 +113,72 @@ fn paste_text(app: &mut FigApp, text: &str, (cx, cy): (f64, f64), center: bool) 
     } else if dev_mode_refuses(app, "edit.paste") {
         // Dev Mode: the note says why nothing was pasted.
     } else if figcraft_engine::looks_like_svg(text) {
-        use base64::Engine as _;
-        let b64 = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
-        app.run_user("file.import", json!({"data": b64, "name": "Pasted SVG.svg", "x": cx, "y": cy, "center": center}));
+        import_svg_text(app, text, "Pasted SVG.svg", (cx, cy), center);
     } else {
         app.run("text.create", json!({"text": text, "x": cx, "y": cy}));
+        if is_mermaid_source(text) {
+            app.toast(tr("Pasted Mermaid source as text: copy the drawn diagram (OpenBot's Copy) to paste it as layers"));
+        }
     }
+}
+
+/// Import SVG document `svg` as editable layers in one undo step, as file `name` (the frame's name
+/// is its stem), at `(cx, cy)` (`center`: centred there). False when it didn't import.
+fn import_svg_text(app: &mut FigApp, svg: &str, name: &str, (cx, cy): (f64, f64), center: bool) -> bool {
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(svg.as_bytes());
+    app.run_user("file.import", json!({"data": b64, "name": name, "x": cx, "y": cy, "center": center})).is_some()
+}
+
+/// Mermaid's diagram keywords: a source starts with one (after front matter and `%%` comments).
+const MERMAID_KEYWORDS: &[&str] = &[
+    "flowchart",
+    "graph",
+    "sequenceDiagram",
+    "classDiagram",
+    "stateDiagram",
+    "stateDiagram-v2",
+    "erDiagram",
+    "journey",
+    "gantt",
+    "pie",
+    "quadrantChart",
+    "requirementDiagram",
+    "gitGraph",
+    "C4Context",
+    "C4Container",
+    "C4Component",
+    "C4Dynamic",
+    "C4Deployment",
+    "mindmap",
+    "timeline",
+    "zenuml",
+    "sankey-beta",
+    "sankey",
+    "xychart-beta",
+    "xychart",
+    "block-beta",
+    "block",
+    "packet-beta",
+    "packet",
+    "kanban",
+    "architecture-beta",
+    "radar-beta",
+    "treemap-beta",
+    "treemap",
+];
+
+/// Whether `text` reads as Mermaid source: its first line (past `---` front matter and `%%`
+/// comments) starts with a diagram keyword and more lines follow.
+pub(crate) fn is_mermaid_source(text: &str) -> bool {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("%%"));
+    let mut first = lines.next();
+    if first == Some("---") {
+        first = lines.by_ref().find(|l| *l == "---").and_then(|_| lines.next());
+    }
+    let Some(first) = first else { return false };
+    let word = first.split(|c: char| c.is_whitespace() || c == ';' || c == ':').next().unwrap_or("");
+    MERMAID_KEYWORDS.contains(&word) && lines.next().is_some()
 }
 
 /// The system clipboard's image as PNG bytes, with its size.

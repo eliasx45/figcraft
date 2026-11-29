@@ -75,3 +75,28 @@ a single nested rectangle. The image was checked after saving as embedded bytes.
 1212×682 output for the vector example was compared visually and numerically against Figma
 (mean absolute RGB-channel error 0.00211 on a 0–1 scale). This one local sample is not a
 guarantee for arbitrary Figma files. Reference artwork and captures remain local.
+
+## SVG in clipboard HTML
+
+HTML on the clipboard that carries an SVG document pastes it as editable layers, as pasted SVG
+text does (`file.import`, one undo step, centred on the pointer or the view, top-left at the
+point with Paste here, refused in Dev Mode):
+
+- an element whose `data-svg` attribute holds an SVG data URL (base64 or percent-encoded). OpenBot
+  writes this when Copy is clicked on a drawn Mermaid block: the HTML's text and the plain text
+  are the diagram's source (editors and terminals paste the code), the `data-svg` is the drawing
+  as the chat shows it, with its style sheet resolved onto the elements and the chat's background
+  under it. The frame is named "Mermaid diagram" (Mermaid marks its root with
+  `aria-roledescription`); labels stay text layers, emoji included.
+- HTML that is one inline `<svg>` element and nothing else to read. HTML with text outside the SVG
+  (a piece of a web page) pastes as text, as before.
+
+An SVG that doesn't import pastes the plain text instead, after the import error. Text that reads
+as Mermaid source (its first line starts with a diagram keyword) pastes as a text layer, with a
+note to copy the drawn diagram instead. FigCraft draws no Mermaid itself: no permissively licensed
+pure-Rust renderer matched Mermaid's layout (2026-11-29: `merman` needs an EPL-2.0 layout crate
+for it, `mermaid-rs-renderer` panics on wasm and scrambles sequence diagrams). The web build gets
+no HTML from the browser's paste event, so it pastes the source as text. Limits: 64 MiB of HTML,
+32 MiB of SVG; the SVG importer's own budgets apply. Tests: `svg_in_html` and the hostile-input
+sweep (`crates/svg/src/import/html_tests.rs`), Mermaid's SVG shape (`mermaid_tests.rs`), the paste
+path (`crates/ui-egui/src/mermaid_paste_tests.rs`).
