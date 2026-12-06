@@ -6,7 +6,7 @@ use figcraft_doc::{Document, Node, NodeId, NodeKind, VideoClip};
 use serde_json::{Value, json};
 
 use super::CommandSpec;
-use crate::params::*;
+use crate::params::{boolean, get, num, opt_id, req_string, req_targets, string};
 use crate::{EngineError, Result, Session, bad, spec};
 
 /// Default card width (layer units).

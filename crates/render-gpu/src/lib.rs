@@ -969,7 +969,7 @@ impl GpuTilePainter {
                 })
                 .collect();
             near.par_iter().for_each(|(p, w, h, s)| {
-                let _ = figcraft_render::paint::prepare_at(p, *w, *h, *s, &doc, 0.0);
+                let _ = figcraft_render::paint::prepare_at(p, *w, *h, *s, &doc, 0.0, true);
             });
             let skip = &k.skip;
             let built: Vec<(usize, Part, Images)> = todo

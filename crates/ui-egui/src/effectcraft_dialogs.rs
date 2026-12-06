@@ -162,7 +162,7 @@ enum Kind {
 }
 
 fn shown_id() -> egui::Id {
-    egui::Id::new("figcraft-ec-dialog")
+    egui::Id::unique("figcraft-ec-dialog")
 }
 
 /// The dialog open, if any.

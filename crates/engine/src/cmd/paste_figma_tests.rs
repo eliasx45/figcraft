@@ -1,4 +1,5 @@
 use super::*;
+use figcraft_doc::*;
 use std::io::Read;
 
 fn html(doc: &Document) -> String {
@@ -17,7 +18,15 @@ fn fixture() -> Document {
     let r = doc.create(frame, NodeKind::Rectangle, "Editable rectangle", 10.0, 12.0, 60.0, 40.0).unwrap();
     doc.get_mut(r).unwrap().fills = vec![figcraft_color::Paint::solid(figcraft_color::Color::from_hex("123456").unwrap())];
     let t = doc
-        .create(frame, NodeKind::Text(TextData { characters: "Retype me".into(), ..Default::default() }), "Editable text", 10.0, 75.0, 180.0, 40.0)
+        .create(
+            frame,
+            NodeKind::Text(TextData { characters: "Retype me".into(), ..Default::default() }.into()),
+            "Editable text",
+            10.0,
+            75.0,
+            180.0,
+            40.0,
+        )
         .unwrap();
     doc.get_mut(t).unwrap().opacity = 0.75;
     doc
@@ -119,7 +128,7 @@ fn variable_aliases_modes_and_component_sources_are_remapped() {
     let main = src
         .create(
             src.first_page().unwrap(),
-            NodeKind::Component { description: String::new(), props: BTreeMap::new() },
+            NodeKind::Component { description: String::new(), props: BTreeMap::new(), prop_order: Default::default() },
             "Main",
             300.0,
             0.0,
@@ -174,9 +183,9 @@ fn clipboard_image_bytes_use_the_file_resolver_and_are_saved_with_the_design() {
     let doc = s.doc().unwrap();
     let r = doc.get(doc.find_by_name("Editable rectangle", None)[0]).unwrap();
     let figcraft_color::PaintKind::Image(image) = &r.fills[0].kind else { panic!("image fill") };
-    assert_eq!(doc.images.get(&image.image).unwrap().bytes.as_ref(), &png);
+    assert_eq!(doc.images.get(&image.image).unwrap().bytes().unwrap().as_ref(), &png);
     let (saved, _) = figcraft_format::load_bytes(&figcraft_format::save_bytes(doc, None).unwrap()).unwrap();
-    assert_eq!(saved.images.get(&image.image).unwrap().bytes.as_ref(), &png);
+    assert_eq!(saved.images.get(&image.image).unwrap().bytes().unwrap().as_ref(), &png);
 }
 
 /// A copy whose rectangle paints a 2×2 PNG: (clipboard HTML, the image's key on the clipboard,
@@ -226,14 +235,14 @@ fn images_that_did_not_load_keep_their_hash_are_reported_and_relink_from_the_fig
     assert_eq!(out["summary"]["images"], 0);
     // The paint keeps the copy's own hash, on a recognisable placeholder (not a plain grey).
     assert_eq!(rect_image(&s), key);
-    assert!(figcraft_format::rest::is_missing_image(&s.doc().unwrap().images[&key].bytes));
+    assert!(figcraft_format::rest::is_missing_image(&s.doc().unwrap().images[&key]));
 
     let before = s.doc().unwrap().clone();
     let r = s.execute("image.relinkMissing", &json!({"data": base64::engine::general_purpose::STANDARD.encode(&fig)})).unwrap();
     assert_eq!(r, json!({"relinked": 1, "missing": 0}));
     let doc = s.doc().unwrap();
-    assert_eq!(doc.images[&rect_image(&s)].bytes.as_ref(), &png);
-    assert!(!doc.images.values().any(|i| figcraft_format::rest::is_missing_image(&i.bytes)), "the placeholder goes");
+    assert_eq!(doc.images[&rect_image(&s)].bytes().unwrap().as_ref(), &png);
+    assert!(!doc.images.values().any(figcraft_format::rest::is_missing_image), "the placeholder goes");
     s.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(s.doc().unwrap(), &before);
 }
@@ -253,7 +262,7 @@ fn relink_from_a_folder_matches_files_by_name_or_by_content() {
         s.execute(CMD, &json!({"html": html})).unwrap();
         let r = s.execute("image.relinkMissing", &json!({"path": dir.to_string_lossy()})).unwrap();
         assert_eq!(r, json!({"relinked": 1, "missing": 0}), "by name: {by_name}");
-        assert_eq!(s.doc().unwrap().images[&rect_image(&s)].bytes.as_ref(), &png);
+        assert_eq!(s.doc().unwrap().images[&rect_image(&s)].bytes().unwrap().as_ref(), &png);
         // Nothing left to relink is not an error.
         assert_eq!(s.execute("image.relinkMissing", &json!({"path": dir.to_string_lossy()})).unwrap(), json!({"relinked": 0, "missing": 0}));
     }

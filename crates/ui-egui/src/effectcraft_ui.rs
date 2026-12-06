@@ -1873,7 +1873,7 @@ impl FigApp {
         let mut zones: Vec<Rect> = Vec::new();
         if let Some((g, xf)) = geom.and_then(|g| Some((g, strips::layer_transform(self, g.k)?))) {
             // One area in a layer egui scales and moves like the canvas: painting and input.
-            let id = egui::Id::new("effectcraft_canvas_timeline");
+            let id = egui::Id::unique("effectcraft_canvas_timeline");
             ctx.set_transform_layer(egui::LayerId::new(egui::Order::Middle, id), xf);
             let strip = strips::to_panel(g.strip, g.k);
             let fx = g.fx.map(|f| strips::to_panel(f, g.k));
@@ -2446,6 +2446,8 @@ impl FigApp {
         let more = if total > n { format!(" ({} more left out)", total - n) } else { String::new() };
         #[cfg(feature = "effectcraft-inproc")]
         let before = cards::on_page(self);
+        let steps: Vec<figcraft_engine::BatchStep> =
+            steps.into_iter().map(|(command, params)| figcraft_engine::BatchStep::new(command, params)).collect();
         match self.session.batch("Explode precomps", &steps) {
             Ok(_) => self.toast(format!("{n} nested comp{} placed next to {}{more}. ⌘Z takes them away", if n == 1 { "" } else { "s" }, c.comp)),
             Err(e) => self.toast(e.to_string()),

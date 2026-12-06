@@ -56,7 +56,7 @@ fn images_far_from_the_view_are_left_out_until_they_are_near() {
     let mut pix = figcraft_render::Pixmap::new(4, 4).unwrap();
     pix.fill(tiny_skia::Color::from_rgba8(10, 20, 30, 255));
     let png = figcraft_render::encode_png(&pix).unwrap();
-    d.images.insert("gpu-tests-far".into(), figcraft_doc::ImageData { bytes: std::sync::Arc::new(png), width: 4, height: 4 });
+    d.images.insert("gpu-tests-far".into(), figcraft_doc::ImageData::new(std::sync::Arc::new(png), 4, 4));
     let f = d.create(page, NodeKind::Frame, "F", 0.0, 0.0, 10_000.0, 100.0).unwrap();
     let far = d.create(f, NodeKind::Rectangle, "Far", 9_000.0, 0.0, 50.0, 50.0).unwrap();
     d.get_mut(far).unwrap().fills = vec![Paint::image("gpu-tests-far", figcraft_color::ImageScaleMode::Fill)];

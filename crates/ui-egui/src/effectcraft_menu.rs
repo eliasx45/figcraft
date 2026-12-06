@@ -59,7 +59,7 @@ struct CompDialog {
 }
 
 pub(crate) fn popup_id() -> egui::Id {
-    egui::Id::new("figcraft-ec-card-menu")
+    egui::Id::unique("figcraft-ec-card-menu")
 }
 
 fn open_id() -> egui::Id {
@@ -67,7 +67,7 @@ fn open_id() -> egui::Id {
 }
 
 fn dialog_id() -> egui::Id {
-    egui::Id::new("figcraft-ec-comp-settings")
+    egui::Id::unique("figcraft-ec-comp-settings")
 }
 
 /// The menu open on a card, if any.
@@ -130,7 +130,9 @@ pub(crate) fn claims(app: &FigApp, pos: Pos2, mods: egui::Modifiers) -> bool {
 /// it draws.
 fn on_canvas_layer(ctx: &egui::Context, pos: Pos2) -> bool {
     ctx.layer_id_at(pos).is_none_or(|l| {
-        l.order == egui::Order::Background || l.id == egui::Id::new("effectcraft_card_tools") || l.id == egui::Id::new("effectcraft_canvas_timeline")
+        l.order == egui::Order::Background
+            || l.id == egui::Id::unique("effectcraft_card_tools")
+            || l.id == egui::Id::unique("effectcraft_canvas_timeline")
     })
 }
 

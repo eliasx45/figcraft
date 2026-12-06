@@ -32,6 +32,16 @@ pub struct ImportTarget {
     pub name: String,
 }
 
+/// Queues dropped file `f` to open as a document of its own: by path, or by its contents when there
+/// is no file on disk to read. Callers checked its extension, so there is a name to tell the format by.
+pub(crate) fn open_dropped(app: &mut FigApp, f: &egui::DroppedFileHandle) {
+    let path = f.path();
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let (params, read) =
+        if path.exists() { (json!({"path": path.to_string_lossy()}), None) } else { (json!({"name": name}), Some(crate::dropped_bytes(f, &name))) };
+    app.ui.pending_opens.push(PendingOpen { label: name, params, command: "file.open", target: None, read });
+}
+
 fn run_pending(app: &mut FigApp, pending: PendingOpen) -> Option<Value> {
     let target = match pending.target {
         Some(target) => target,
@@ -117,6 +127,9 @@ fn read_contents(app: &mut FigApp, ctx: &egui::Context) -> bool {
 /// The card while files wait, then (once it has been on screen and their contents are read) open
 /// them. Called before the import report, so a report for these files shows after them.
 pub fn pending_opens(app: &mut FigApp, ctx: &egui::Context) {
+    if !app.ui.fig_import_retries.is_empty() {
+        return;
+    }
     let reading = read_contents(app, ctx);
     if app.ui.pending_opens.is_empty() {
         app.ui.pending_open_frames = 0;
@@ -127,7 +140,8 @@ pub fn pending_opens(app: &mut FigApp, ctx: &egui::Context) {
         app.ui.pending_open_frames = 0;
         // Files dropped together land side by side: each starts where the previous one ends.
         let mut next_x: Option<f64> = None;
-        for mut pending in std::mem::take(&mut app.ui.pending_opens) {
+        let mut files = std::mem::take(&mut app.ui.pending_opens).into_iter();
+        for mut pending in files.by_ref() {
             let command = pending.command;
             let canvas = command == "file.import" && pending.params.get("x").is_some();
             if canvas && let Some(x) = next_x {
@@ -145,12 +159,21 @@ pub fn pending_opens(app: &mut FigApp, ctx: &egui::Context) {
                 });
                 next_x = right.map(|r| r + IMPORT_GAP).or(next_x);
             }
+            if !app.ui.fig_import_retries.is_empty() {
+                break;
+            }
+        }
+        app.ui.pending_opens.extend(files);
+        if let Some(x) = next_x
+            && let Some(next) = app.ui.pending_opens.iter_mut().find(|p| p.command == "file.import" && p.params.get("x").is_some())
+        {
+            next.params["x"] = json!(x);
         }
         return;
     }
     app.ui.pending_open_frames = app.ui.pending_open_frames.saturating_add(1);
     let title = match app.ui.pending_opens.first().map(|p| p.command) {
-        Some("file.import") => {
+        Some("file.import" | "image.replace") => {
             let name = app
                 .ui
                 .pending_opens
@@ -165,7 +188,7 @@ pub fn pending_opens(app: &mut FigApp, ctx: &egui::Context) {
     let t = Tokens::get(ctx);
     let pending = &app.ui.pending_opens;
     // Shown at once: the frame after this one may block the window while the file opens.
-    crate::dialogs::window("", ctx).id(egui::Id::new("pending_open")).title_bar(false).movable(false).interactable(false).fade_in(false).show(
+    crate::dialogs::window("", ctx).id(egui::Id::unique("pending_open")).title_bar(false).movable(false).interactable(false).fade_in(false).show(
         ctx,
         |ui| {
             ui.set_width(480.0);

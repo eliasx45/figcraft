@@ -387,7 +387,7 @@ fn split_name(n: &str) -> (&str, &str) {
 fn text_node(doc: &mut Document, name: &str, text: &str, size: f64, color: Color, width: f64) -> Node {
     let mut td = TextData { characters: text.to_string(), auto_resize: TextAutoResize::Height, align_h: TextAlignH::Left, ..TextData::default() };
     td.style.font_size = size;
-    let mut n = Node::new(doc.alloc_id(), NodeKind::Text(td), name, width.max(1.0), size * 1.4);
+    let mut n = Node::new(doc.alloc_id(), NodeKind::Text(td.into()), name, width.max(1.0), size * 1.4);
     n.fills = vec![Paint::solid(color)];
     n
 }
@@ -415,6 +415,22 @@ pub(crate) fn content_bounds(doc: &Document, page: NodeId, skip: &dyn Fn(&Node) 
     p.children.iter().filter(|c| doc.node(**c).is_some_and(|n| !skip(n))).filter_map(|c| doc.world_bounds(*c)).reduce(|a, b| a.union(b))
 }
 
+/// Where the board starts: where its title is, else `x` / `y`, else right of what's on the page,
+/// else around the view's centre `view`.
+fn board_origin(doc: &Document, page: NodeId, title: Option<NodeId>, p: &Value, view: (f64, f64)) -> (f64, f64) {
+    let origin = match title.and_then(|t| doc.world_bounds(t)) {
+        Some(r) => (r.x0, r.y0),
+        None => match (num(p, "x").filter(|v| v.is_finite()), num(p, "y").filter(|v| v.is_finite())) {
+            (Some(x), Some(y)) => (x, y),
+            _ => match content_bounds(doc, page, &|_| false) {
+                Some(r) => (r.x1 + AWAY, r.y0),
+                None => (view.0 - 800.0, view.1 - 400.0),
+            },
+        },
+    };
+    (origin.0.clamp(-1e8, 1e8), origin.1.clamp(-1e8, 1e8))
+}
+
 fn auto_main(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "board.autoMain";
     let project = project_param(cmd, s, p)?;
@@ -437,18 +453,7 @@ fn auto_main(s: &mut Session, p: &Value) -> Result<Value> {
     let before = board_of(s, &project)?;
     let (vx, vy) = s.ds().map(|d| (d.view.cx, d.view.cy))?;
     let doc = s.doc_mut()?;
-    // Where the board starts: where it is, else x / y, else right of what's on the page.
-    let origin = match before.title.and_then(|t| doc.world_bounds(t)) {
-        Some(r) => (r.x0, r.y0),
-        None => match (num(p, "x").filter(|v| v.is_finite()), num(p, "y").filter(|v| v.is_finite())) {
-            (Some(x), Some(y)) => (x, y),
-            _ => match content_bounds(doc, page, &|_| false) {
-                Some(r) => (r.x1 + AWAY, r.y0),
-                None => (vx - 800.0, vy - 400.0),
-            },
-        },
-    };
-    let (ox, oy) = (origin.0.clamp(-1e8, 1e8), origin.1.clamp(-1e8, 1e8));
+    let (ox, oy) = board_origin(doc, page, before.title, p, (vx, vy));
     let aspect = main.get("height").and_then(Value::as_f64).unwrap_or(1080.0) / main.get("width").and_then(Value::as_f64).unwrap_or(1920.0).max(1.0);
     let card_h = (CARD_W * if aspect.is_finite() && aspect > 0.0 { aspect } else { 9.0 / 16.0 }).clamp(40.0, 4.0 * CARD_W);
     let row_h = card_h + ROW_PAD;

@@ -6,7 +6,7 @@ use figcraft_doc::{Document, EcComp, Node, NodeId, NodeKind};
 use serde_json::{Value, json};
 
 use super::CommandSpec;
-use crate::params::*;
+use crate::params::{boolean, color_of, f64_of, get, num, opt_id, req_id, req_string, req_targets, string};
 use crate::{EngineError, Result, Session, bad, spec};
 
 pub fn specs() -> Vec<CommandSpec> {

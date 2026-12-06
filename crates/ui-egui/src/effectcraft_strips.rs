@@ -1162,9 +1162,9 @@ pub(crate) fn edges_input(app: &mut FigApp, ctx: &egui::Context, card: NodeId, g
     if app.effectcraft.widen.is_none() {
         // Fork: a hidden Timeline (its header left) has no edges to size it.
         let timeline_shown = panels_shown().1;
-        let over = pos.filter(|p| app.canvas.rect.contains(*p)).and_then(|p| {
-            edge_at(strip, fx, p).filter(|e| timeline_shown || *e == Edge::FxLeft).or_else(|| picture_edge_at(pic, fx, p))
-        });
+        let over = pos
+            .filter(|p| app.canvas.rect.contains(*p))
+            .and_then(|p| edge_at(strip, fx, p).filter(|e| timeline_shown || *e == Edge::FxLeft).or_else(|| picture_edge_at(pic, fx, p)));
         let Some(edge) = over else { return None };
         if pressed && !egui::Popup::is_any_open(ctx) {
             let (ex, ey) = edge.at(g);

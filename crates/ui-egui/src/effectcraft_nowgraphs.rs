@@ -648,7 +648,7 @@ fn frame_inner(app: &mut FigApp, ctx: &egui::Context, p: &mut Panel, st: &mut St
     let outlined = lit_card.and_then(|n| st.listing.graphs.get(n)).map(|g| g.object);
     if let Some(i) = outlined {
         let painter = ctx
-            .layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("nowgraphs_outlines")))
+            .layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("nowgraphs_outlines")))
             .with_clip_rect(canvas.intersect(pic.expand(2.0)));
         let col = colour(i);
         match (quads.get(i).and_then(Option::as_ref), st.listing.objects.get(i)) {
@@ -668,7 +668,7 @@ fn frame_inner(app: &mut FigApp, ctx: &egui::Context, p: &mut Panel, st: &mut St
     if !clip_s.is_positive() {
         return None;
     }
-    let layer_id = egui::Id::new("nowgraphs_shelf");
+    let layer_id = egui::Id::unique("nowgraphs_shelf");
     ctx.set_transform_layer(egui::LayerId::new(egui::Order::Middle, layer_id), xf);
     lift(ctx, layer_id, hover.is_some_and(|h| clip_s.contains(h)) || st.drag.is_some());
     let inv = xf.inverse();
@@ -688,7 +688,7 @@ fn frame_inner(app: &mut FigApp, ctx: &egui::Context, p: &mut Panel, st: &mut St
             ui.set_clip_rect(clip);
             let painter = ui.painter().clone();
             // Swallow clicks on the shelf's empty parts (never the canvas under it).
-            let _ = ui.interact(shelf, egui::Id::new("nowgraphs-shelf"), Sense::click_and_drag());
+            let _ = ui.interact(shelf, egui::Id::unique("nowgraphs-shelf"), Sense::click_and_drag());
             painter.rect_filled(shelf, CornerRadius::same(RADIUS), t.panel);
             painter.rect_stroke(shelf, CornerRadius::same(RADIUS), Stroke::new(px, t.border), StrokeKind::Outside);
             widgets.push(("nowgraphs-shelf".into(), shelf));
@@ -703,7 +703,7 @@ fn frame_inner(app: &mut FigApp, ctx: &egui::Context, p: &mut Panel, st: &mut St
             );
             let x = Rect::from_center_size(head.right_center() - vec2(PAD + 4.0, 0.0), vec2(18.0, 18.0));
             let xr = ui
-                .interact(x, egui::Id::new("nowgraphs-close"), Sense::click())
+                .interact(x, egui::Id::unique("nowgraphs-close"), Sense::click())
                 .on_hover_text("Tuck the graphs away (they come back on the next pause)");
             if xr.hovered() {
                 painter.rect_filled(x, CornerRadius::same(4), t.hover);
@@ -891,7 +891,7 @@ fn reopen_tab(ctx: &egui::Context, st: &mut State, place: &Place, canvas: Rect, 
     if !clip_s.is_positive() {
         return None;
     }
-    let id = egui::Id::new("nowgraphs_tab");
+    let id = egui::Id::unique("nowgraphs_tab");
     ctx.set_transform_layer(egui::LayerId::new(egui::Order::Middle, id), place.xf);
     lift(ctx, id, ctx.input(|i| i.pointer.hover_pos()).is_some_and(|h| clip_s.contains(h)));
     let inv = place.xf.inverse();
@@ -901,7 +901,7 @@ fn reopen_tab(ctx: &egui::Context, st: &mut State, place: &Place, canvas: Rect, 
     let mut open = false;
     egui::Area::new(id).order(egui::Order::Middle).fixed_pos(tab.min).constrain(false).movable(false).interactable(interactable).show(ctx, |ui| {
         ui.set_clip_rect(clip);
-        let r = ui.interact(tab, egui::Id::new("nowgraphs-reopen"), Sense::click()).on_hover_text("Show the graphs under the playhead");
+        let r = ui.interact(tab, egui::Id::unique("nowgraphs-reopen"), Sense::click()).on_hover_text("Show the graphs under the playhead");
         let p = ui.painter();
         p.rect_filled(tab, CornerRadius::same(12), if r.hovered() { t.hover } else { t.panel });
         p.rect_stroke(tab, CornerRadius::same(12), Stroke::new(px, t.border), StrokeKind::Outside);
@@ -998,8 +998,9 @@ fn card(ui: &mut egui::Ui, ctx: &egui::Context, l: &Listing, n: usize, g: &Graph
     let chip_w = (text_w + 28.0).clamp(64.0, 132.0);
     let chip = Rect::from_min_max(pos2(top.max.x - chip_w, top.min.y), top.max);
     let chip_id = format!("nowgraphs-ease-{n}");
-    let cr =
-        ui.interact(chip, egui::Id::new(("nowgraphs-ease", g.who())), Sense::click()).on_hover_text("Put one of your saved Graphs on this segment");
+    let cr = ui
+        .interact(chip, egui::Id::unique(("nowgraphs-ease", g.who())), Sense::click())
+        .on_hover_text("Put one of your saved Graphs on this segment");
     painter.rect_filled(chip, CornerRadius::same(9), if cr.hovered() { t.border } else { t.field });
     painter.with_clip_rect(chip.shrink2(vec2(9.0, 0.0)).intersect(cc.clip)).text(
         chip.left_center() + vec2(10.0, 0.0),
@@ -1081,7 +1082,7 @@ fn card(ui: &mut egui::Ui, ctx: &egui::Context, l: &Listing, n: usize, g: &Graph
     // the handles and keys so they win where they are.
     let peak = infl_held.map(|d| d.peak).filter(|k| *k > 0.0).or(g.peak).unwrap_or(0.0);
     let body = Rect::from_min_max(pos2(seg.min.x - cc.grab, ga.min.y - 4.0), pos2(seg.max.x + cc.grab, ga.max.y + 2.0));
-    let br = ui.interact(body.intersect(cc.clip), egui::Id::new(("nowgraphs-curve", g.who())), Sense::drag());
+    let br = ui.interact(body.intersect(cc.clip), egui::Id::unique(("nowgraphs-curve", g.who())), Sense::drag());
     let body_side = if key_drag {
         None
     } else if br.drag_started() {
@@ -1108,7 +1109,7 @@ fn card(ui: &mut egui::Ui, ctx: &egui::Context, l: &Listing, n: usize, g: &Graph
         let zone = Rect::from_center_size(pos2(hx, y), vec2(cc.grab * 2.0, cc.grab * 2.0));
         // Ids follow the property, not the card's place: a drag survives the listing reordering.
         let hr = ui
-            .interact(zone.intersect(cc.clip), egui::Id::new(("nowgraphs-influence", side_out, g.who())), Sense::drag())
+            .interact(zone.intersect(cc.clip), egui::Id::unique(("nowgraphs-influence", side_out, g.who())), Sense::drag())
             .on_hover_text("Drag sideways for influence, up or down for speed");
         let by_body = body_side == Some(side_out);
         let held = cc.drag.is_some_and(|d| d.grip == Grip::Influence { out: side_out });
@@ -1141,7 +1142,7 @@ fn card(ui: &mut egui::Ui, ctx: &egui::Context, l: &Listing, n: usize, g: &Graph
         let id = format!("nowgraphs-key{which}-{n}");
         let zone = Rect::from_center_size(pos2(x, lane_y), vec2(cc.grab * 2.0, cc.grab * 2.0));
         let kr = ui
-            .interact(zone.intersect(cc.clip), egui::Id::new(("nowgraphs-key", which, g.who())), Sense::drag())
+            .interact(zone.intersect(cc.clip), egui::Id::unique(("nowgraphs-key", which, g.who())), Sense::drag())
             .on_hover_text("Drag to retime this key (frames)");
         let held = cc.drag.is_some_and(|d| d.grip == Grip::Key { which });
         let hot = !infl_drag && (kr.hovered() || kr.dragged() || held);
@@ -1253,7 +1254,10 @@ pub(crate) fn control(app: &mut FigApp, ctx: &egui::Context, method: &str, p: &V
             ctx.request_repaint();
             Ok(inspect(app))
         }
-        "effectcraft.nowGraphs.setInfluence" | "effectcraft.nowGraphs.applyEase" | "effectcraft.nowGraphs.moveKey" | "effectcraft.nowGraphs.setValue" => {
+        "effectcraft.nowGraphs.setInfluence"
+        | "effectcraft.nowGraphs.applyEase"
+        | "effectcraft.nowGraphs.moveKey"
+        | "effectcraft.nowGraphs.setValue" => {
             let n = p.get("card").and_then(Value::as_u64).map(|n| n as usize).ok_or("`card` (the graph card's index) required")?;
             let g = app
                 .effectcraft

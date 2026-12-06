@@ -51,7 +51,7 @@ fn frame(ctx: &egui::Context, h: &mut EcHost, map: ViewerMap, events: Vec<Event>
     let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), events, ..Default::default() };
     let mut out = vh::Frame::default();
     ctx.run_ui(input, |ui| {
-        out = vh::tools(h, ui, map, vh::Options { id: egui::Id::new("card"), space_pan: false });
+        out = vh::tools(h, ui, map, vh::Options { id: egui::Id::unique("card"), space_pan: false });
     })
     .textures_delta
     .clear();
@@ -273,7 +273,7 @@ fn painted(ctx: &egui::Context, h: &mut EcHost, with: bool) -> usize {
     let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
     let mut out = ctx.run_ui(input, |ui| {
         if with {
-            let _ = vh::tools(h, ui, card(4.0), vh::Options { id: egui::Id::new("card"), space_pan: false });
+            let _ = vh::tools(h, ui, card(4.0), vh::Options { id: egui::Id::unique("card"), space_pan: false });
         }
     });
     // epaint 0.36 panics when a frame's texture changes are dropped unapplied.

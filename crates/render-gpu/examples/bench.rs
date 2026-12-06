@@ -34,7 +34,7 @@ fn with_images(d: &mut Document, page: NodeId, n: usize) {
     let b = content_bounds(d, page).unwrap_or(Rect::new(0.0, 0.0, 4000.0, 3000.0));
     for i in 0..n {
         let hash = format!("bench-photo-{i}");
-        d.images.insert(hash.clone(), ImageData { bytes: Arc::new(photo(3000, 2000, i as u32)), width: 3000, height: 2000 });
+        d.images.insert(hash.clone(), ImageData::new(Arc::new(photo(3000, 2000, i as u32)), 3000, 2000));
         let (col, row) = ((i % 6) as f64, (i / 6) as f64);
         let r = d.create(page, NodeKind::Rectangle, "Photo", b.x0 + col * 1600.0, b.y1 + 200.0 + row * 1100.0, 1500.0, 1000.0).unwrap();
         d.get_mut(r).unwrap().fills = vec![Paint::image(hash, ImageScaleMode::Fill)];

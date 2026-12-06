@@ -1,4 +1,5 @@
 use super::*;
+use figcraft_doc::*;
 
 fn add(doc: &mut Document, parent: NodeId, kind: NodeKind, name: &str) -> NodeId {
     let id = doc.alloc_id();
@@ -16,7 +17,7 @@ fn export_keeps_resolved_affines_paint_order_and_unicode_styles() {
     let a = add(&mut doc, frame, NodeKind::Rectangle, "Back");
     let mut text = TextData { characters: "A😀B".into(), ..Default::default() };
     text.runs.push(StyleRun { start: 1, end: 2, style: TextStyle { font_size: 31.0, ..Default::default() } });
-    let b = add(&mut doc, frame, NodeKind::Text(text), "Text");
+    let b = add(&mut doc, frame, NodeKind::Text(text.into()), "Text");
     doc.get_mut(frame).unwrap().transform = Affine::translate((12.34567, 8.76543)) * Affine::rotate(0.3);
     doc.get_mut(a).unwrap().transform = Affine::translate((20.12345, 4.56789));
     let before = doc.clone();
@@ -189,7 +190,7 @@ fn embedded_images_are_deduplicated_and_keep_original_bytes_and_placement() {
     let mut bytes = std::io::Cursor::new(Vec::new());
     image::RgbaImage::from_pixel(2, 3, image::Rgba([200, 20, 40, 128])).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
     let bytes = bytes.into_inner();
-    doc.images.insert("synthetic".into(), ImageData { bytes: std::sync::Arc::new(bytes.clone()), width: 2, height: 3 });
+    doc.images.insert("synthetic".into(), ImageData::new(std::sync::Arc::new(bytes.clone()), 2, 3));
     for id in [a, b] {
         doc.get_mut(id).unwrap().fills = vec![Paint::image("synthetic", ImageScaleMode::Fill)];
     }
@@ -226,7 +227,7 @@ fn source_only_properties_do_not_consume_native_clipboard_budget() {
 fn text_exports_actual_baseline_and_auto_line_height() {
     let mut doc = Document::new("Synthetic text metrics");
     let page = doc.first_page().unwrap();
-    let text = add(&mut doc, page, NodeKind::Text(TextData { characters: "First\nSecond".into(), ..Default::default() }), "Text");
+    let text = add(&mut doc, page, NodeKind::Text(TextData { characters: "First\nSecond".into(), ..Default::default() }.into()), "Text");
     let n = doc.get(text).unwrap();
     let (layout, offset) = figcraft_text::layout_node(n).unwrap();
     let payload = export(&doc, &[text]).unwrap();

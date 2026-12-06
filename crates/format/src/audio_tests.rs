@@ -25,7 +25,7 @@ fn sounds_and_clips_round_trip() {
     let (d, hash) = doc_with_sound();
     let bytes = save_bytes(&d, None).unwrap();
     let z = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
-    assert_eq!(z.file_names().filter(|n| n.starts_with("audio/")).count(), 1, "one member per sound");
+    assert_eq!(z.file_names().filter_map(Result::ok).filter(|n| n.starts_with("audio/")).count(), 1, "one member per sound");
     let (loaded, issues) = load_bytes(&bytes).unwrap();
     assert!(issues.is_empty(), "{issues:?}");
     assert_eq!(loaded.audio.get(&hash).map(|a| a.bytes.as_slice()), Some(&b"RIFF....WAVEfake"[..]));
@@ -51,7 +51,7 @@ fn a_missing_sound_is_reported_and_the_clip_kept() {
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
     let mut buf = std::io::Cursor::new(Vec::new());
     let mut w = zip::ZipWriter::new(&mut buf);
-    let names: Vec<String> = z.file_names().map(str::to_string).collect();
+    let names: Vec<String> = z.file_names().filter_map(Result::ok).map(|n| n.into_owned()).collect();
     for n in names.iter().filter(|n| !n.starts_with("audio/")) {
         let data = read_member(&mut z, n, u64::MAX).unwrap();
         w.start_file(n.as_str(), zip::write::SimpleFileOptions::default()).unwrap();

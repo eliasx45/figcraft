@@ -4,7 +4,10 @@ use std::io::{self, Write};
 
 use base64::Engine as _;
 use figcraft_color::{BlendMode, Color, ColorProfile, GradientKind, Paint, PaintKind};
-use figcraft_doc::*;
+use figcraft_doc::{
+    BlurType, Document, EffectKind, LeadingTrim, ListStyle, MaskType, Node, NodeId, NodeKind, StrokeAlign, StrokeCap, StrokeJoin, TextAlignH,
+    TextAlignV, TextAutoResize, TextCase, TextData, TextDecoration, TextStyle, WindingRule,
+};
 use figcraft_geom::Affine;
 use serde_json::{Value, json};
 
@@ -165,19 +168,19 @@ impl Export<'_> {
                     if img.scale_mode == figcraft_color::ImageScaleMode::Tile {
                         self.note(n, "image tiling is not transferred; the first tile is retained");
                     }
-                    let Some(data) = self.doc.images.get(&img.image) else {
+                    let Some((data, bytes)) = self.doc.images.get(&img.image).and_then(|d| Some((d, d.bytes()?))) else {
                         self.note(n, "image paint omitted because its embedded image is missing");
                         continue;
                     };
                     if !self.assets.contains_key(&img.image) {
                         self.asset_bytes = self
                             .asset_bytes
-                            .checked_add(data.bytes.len().div_ceil(3) * 4)
+                            .checked_add(bytes.len().div_ceil(3) * 4)
                             .filter(|bytes| *bytes <= MAX_BYTES)
                             .ok_or_else(|| bad(CMD, "embedded images exceed the 64 MiB clipboard limit"))?;
-                        let mime = if data.bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                        let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
                             "image/png"
-                        } else if data.bytes.starts_with(b"\xff\xd8") {
+                        } else if bytes.starts_with(b"\xff\xd8") {
                             "image/jpeg"
                         } else {
                             "application/octet-stream"
@@ -185,7 +188,7 @@ impl Export<'_> {
                         self.assets.insert(
                             img.image.clone(),
                             json!({"mime": mime,
-                            "data": base64::engine::general_purpose::STANDARD.encode(data.bytes.as_slice()),
+                            "data": base64::engine::general_purpose::STANDARD.encode(bytes.as_slice()),
                             "width": data.width, "height": data.height}),
                         );
                     }
@@ -225,6 +228,36 @@ impl Export<'_> {
             Some(v)
         }).collect()
     }
+    /// Notes what of `n` (a `ty` layer) EffectCraft won't get as it is.
+    fn lossy_notes(&mut self, n: &Node, ty: &str) {
+        if n.is_mask && n.mask_type == MaskType::Vector {
+            self.note(n, "vector mask uses alpha masking");
+        }
+        if n.stroke.sides.is_some() || n.stroke.profile().is_some() || n.stroke.brush.is_some() {
+            self.note(n, "per-side, variable-width and brush strokes become uniform strokes");
+        }
+        if n.stroke.cap_start != n.stroke.cap_end || n.stroke.cap_start.is_arrow() {
+            self.note(n, "different stroke ends and arrowheads are not transferred");
+        }
+        if n.stroke.dashes.len() > 2 {
+            self.note(n, "only the first dash and gap are transferred");
+        }
+        if n.corners.smoothing > 0.0 && ty != "VECTOR" {
+            self.note(n, "corner smoothing is not transferred");
+        }
+        if matches!(&n.kind, NodeKind::Slice) {
+            self.note(n, "slice omitted by EffectCraft");
+        }
+        if matches!(&n.kind, NodeKind::Component { .. } | NodeKind::ComponentSet { .. } | NodeKind::Instance { .. }) {
+            self.note(n, "component relationships become ordinary editable layers");
+        }
+        if !n.bound.is_empty() || !n.styles.is_empty() || n.layout.is_some() {
+            self.note(n, "styles, variables and auto layout use their current resolved values");
+        }
+        if !n.interactions.is_empty() {
+            self.note(n, "prototype interactions are not transferred");
+        }
+    }
     fn node(&mut self, id: NodeId) -> Result<Value> {
         let n = self.doc.get(id)?;
         let world = self.doc.world_transform(id);
@@ -260,33 +293,7 @@ impl Export<'_> {
             "strokeMiterLimit": n.stroke.miter_limit, "strokeDashes": n.stroke.dashes,
             "rectangleCornerRadii": n.corners.radii, "clipsContent": n.clip,
             "isMask": n.is_mask, "maskType": if n.mask_type == MaskType::Luminance { "LUMINANCE" } else { "ALPHA" }});
-        if n.is_mask && n.mask_type == MaskType::Vector {
-            self.note(n, "vector mask uses alpha masking");
-        }
-        if n.stroke.sides.is_some() || n.stroke.profile().is_some() || n.stroke.brush.is_some() {
-            self.note(n, "per-side, variable-width and brush strokes become uniform strokes");
-        }
-        if n.stroke.cap_start != n.stroke.cap_end || n.stroke.cap_start.is_arrow() {
-            self.note(n, "different stroke ends and arrowheads are not transferred");
-        }
-        if n.stroke.dashes.len() > 2 {
-            self.note(n, "only the first dash and gap are transferred");
-        }
-        if n.corners.smoothing > 0.0 && ty != "VECTOR" {
-            self.note(n, "corner smoothing is not transferred");
-        }
-        if matches!(&n.kind, NodeKind::Slice) {
-            self.note(n, "slice omitted by EffectCraft");
-        }
-        if matches!(&n.kind, NodeKind::Component { .. } | NodeKind::ComponentSet { .. } | NodeKind::Instance { .. }) {
-            self.note(n, "component relationships become ordinary editable layers");
-        }
-        if !n.bound.is_empty() || !n.styles.is_empty() || n.layout.is_some() {
-            self.note(n, "styles, variables and auto layout use their current resolved values");
-        }
-        if !n.interactions.is_empty() {
-            self.note(n, "prototype interactions are not transferred");
-        }
+        self.lossy_notes(n, ty);
         if let NodeKind::Ellipse { start, sweep, inner } = &n.kind {
             v["arcData"] = json!({"startingAngle": start, "endingAngle": start + sweep, "innerRadius": inner});
         }

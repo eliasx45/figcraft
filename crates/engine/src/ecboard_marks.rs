@@ -400,7 +400,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "canvas.annotate.start",
             "Pen / Comment on Cards",
-            "{tool?: pen (default)|comment (alias pin)|layer}  arms review marks on the EffectCraft cards: Pen drags a stroke, Comment clicks a point (a box asks what should change: Enter adds, Esc cancels), Layer clicks a layer (⌃⌥-click does it any time). Pauses playback; again switches the tool → {armed, revision, count, last, armSerial}",
+            "{tool?: pen (default)|comment (alias pin)|layer, once? (disarm after one mark)}  arms review marks on the EffectCraft cards: Pen drags a stroke, Comment clicks a point (a box asks what should change: Enter adds, Esc cancels), Layer clicks a layer (⌃⌥-click does it any time). Pauses playback; again switches the tool → {armed, revision, count, last, armSerial}",
             false,
             start
         ),

@@ -211,6 +211,6 @@ mod tests {
         let doc = app.session.doc().unwrap();
         let photo = doc.get(doc.find_by_name("Photo", None)[0]).unwrap();
         let figcraft_color::PaintKind::Image(img) = &photo.fills[0].kind else { panic!("image fill") };
-        assert_eq!(doc.images[&img.image].bytes.as_ref(), &png);
+        assert_eq!(doc.images[&img.image].bytes().unwrap().as_ref(), &png);
     }
 }

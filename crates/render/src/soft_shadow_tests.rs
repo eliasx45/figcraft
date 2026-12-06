@@ -143,7 +143,11 @@ fn a_pan_at_the_same_zoom_reuses_the_cast_shadow() {
 #[test]
 fn bands_share_the_cast_shadow_and_match_one_render() {
     let radius = 401.5;
-    let (d, p) = page(100.0, 100.0, 2600.0, 1500.0, vec![shadow(radius, (0.0, 80.0), 0.0, true), shadow(radius * 2.0, (0.0, 0.0), 0.0, false)]);
+    let (mut d, p) = page(100.0, 100.0, 2600.0, 1500.0, vec![shadow(radius, (0.0, 80.0), 0.0, true), shadow(radius * 2.0, (0.0, 0.0), 0.0, false)]);
+    // A fill that isn't opaque: its shadows come from its pixels (an opaque rectangle's are cast
+    // from its outline, `shadow::outline_caster`, at this zoom: no soft copy to share).
+    let r = d.nodes().find(|n| n.name == "R").map(|n| n.id).unwrap();
+    d.get_mut(r).unwrap().fills = vec![Paint::solid(Color { a: 0.99, ..Color::WHITE })];
     // Large enough to render in bands, in parallel.
     let v = View { origin: (0.0, 0.0), scale: 0.6, width: 1800, height: 1400 };
     let banded = render_view(&d, p, &v, &canvas()).unwrap();

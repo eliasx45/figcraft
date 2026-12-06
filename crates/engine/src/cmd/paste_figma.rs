@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use base64::Engine as _;
-use figcraft_doc::*;
+use figcraft_doc::{Document, Node, NodeId, NodeKind, PropDef, StyleKind, VariableValue, proto};
 use figcraft_geom::Affine;
 use serde_json::{Value, json};
 
@@ -56,7 +56,7 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
         .filter_map(|(h, why)| Some((h.chars().take(64).collect(), why.as_str()?.chars().take(200).collect())))
         .collect();
     let (mut other, mut warnings) = figcraft_format::fig::import_with_images(&contents.canvas, "Pasted Figma layers", &|h| {
-        images.get(h).cloned().or_else(|| s.doc().ok()?.images.get(h).map(|i| i.bytes.as_ref().clone()))
+        images.get(h).cloned().or_else(|| s.doc().ok()?.images.get(h).and_then(|i| i.bytes()).map(|b| b.as_ref().clone()))
     })
     .map_err(|e| bad(CMD, e.to_string()))?;
     crate::cmd::file::link_instances(&mut other);
@@ -191,6 +191,55 @@ fn resource_refs(n: &mut Node, prefix: &str, images: &BTreeMap<String, String>) 
     n.var_modes = std::mem::take(&mut n.var_modes).into_iter().map(|(c, m)| (format!("{prefix}{c}"), m)).collect();
 }
 
+/// Adds the copy's images to `doc`, by their hash in the copy. A missing or unreadable one keeps its
+/// own hash (listed in `missing`), so it can be relinked later.
+fn import_images(doc: &mut Document, src: &Document, missing: &mut BTreeSet<String>) -> Result<BTreeMap<String, String>> {
+    let mut images = BTreeMap::new();
+    for (old, image) in &src.images {
+        // A missing image keeps its own hash (not the placeholder's), so it can be relinked later.
+        if figcraft_format::rest::is_missing_image(image) {
+            doc.images.entry(old.clone()).or_insert_with(|| image.clone());
+            missing.insert(old.clone());
+            continue;
+        }
+        let Some(bytes) = image.bytes() else {
+            // A lazy image whose store can't be read: kept as it is, like a missing one.
+            doc.images.entry(old.clone()).or_insert_with(|| image.clone());
+            missing.insert(old.clone());
+            continue;
+        };
+        let (hash, _, _) = figcraft_format::add_image(doc, bytes.as_ref().clone()).map_err(|e| EngineError::Other(e.to_string()))?;
+        images.insert(old.clone(), hash);
+    }
+    Ok(images)
+}
+
+/// Adds the copy's styles and variables to `doc` under `prefix`, their image paints on `images`.
+fn add_resources(doc: &mut Document, src: &mut Document, prefix: &str, images: &BTreeMap<String, String>) {
+    for style in &mut src.styles {
+        style.id = format!("{prefix}{}", style.id);
+        bindings(&mut style.bound, prefix);
+        if let StyleKind::Paint { paints } = &mut style.kind {
+            image_paints(paints, images);
+        }
+    }
+    for coll in &mut src.variables.collections {
+        coll.id = format!("{prefix}{}", coll.id);
+        coll.extends = coll.extends.take().map(|c| format!("{prefix}{c}"));
+    }
+    for var in &mut src.variables.variables {
+        var.id = format!("{prefix}{}", var.id);
+        var.collection = format!("{prefix}{}", var.collection);
+        var.extends = var.extends.take().map(|v| format!("{prefix}{v}"));
+        for value in var.values.values_mut() {
+            alias(value, prefix);
+        }
+    }
+    doc.styles.extend(src.styles.clone());
+    doc.variables.collections.extend(src.variables.collections.clone());
+    doc.variables.variables.extend(src.variables.variables.clone());
+}
+
 fn insert(
     doc: &mut Document,
     src: &mut Document,
@@ -215,39 +264,8 @@ fn insert(
         .find(|p| !used.contains(p))
         .ok_or_else(|| bad(CMD, "cannot allocate imported resource IDs"))?
         + ":";
-    let mut images = BTreeMap::new();
-    for (old, image) in &src.images {
-        // A missing image keeps its own hash (not the placeholder's), so it can be relinked later.
-        if figcraft_format::rest::is_missing_image(&image.bytes) {
-            doc.images.entry(old.clone()).or_insert_with(|| image.clone());
-            missing.insert(old.clone());
-            continue;
-        }
-        let (hash, _, _) = figcraft_format::add_image(doc, image.bytes.as_ref().clone()).map_err(|e| EngineError::Other(e.to_string()))?;
-        images.insert(old.clone(), hash);
-    }
-    for style in &mut src.styles {
-        style.id = format!("{prefix}{}", style.id);
-        bindings(&mut style.bound, &prefix);
-        if let StyleKind::Paint { paints } = &mut style.kind {
-            image_paints(paints, &images);
-        }
-    }
-    for coll in &mut src.variables.collections {
-        coll.id = format!("{prefix}{}", coll.id);
-        coll.extends = coll.extends.take().map(|c| format!("{prefix}{c}"));
-    }
-    for var in &mut src.variables.variables {
-        var.id = format!("{prefix}{}", var.id);
-        var.collection = format!("{prefix}{}", var.collection);
-        var.extends = var.extends.take().map(|v| format!("{prefix}{v}"));
-        for value in var.values.values_mut() {
-            alias(value, &prefix);
-        }
-    }
-    doc.styles.extend(src.styles.clone());
-    doc.variables.collections.extend(src.variables.collections.clone());
-    doc.variables.variables.extend(src.variables.variables.clone());
+    let images = import_images(doc, src, missing)?;
+    add_resources(doc, src, &prefix, &images);
 
     // One map across every selected root preserves links between copied siblings.
     let mut map = BTreeMap::new();

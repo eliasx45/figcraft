@@ -167,7 +167,7 @@ fn effect_scenes() -> Vec<(String, Document, NodeId, View)> {
         n.mask_type = kind;
         n.fills = vec![gradient(GradientKind::Radial)];
         n.opacity = 0.8;
-        for i in 0..4 {
+        for i in 0..4_u8 {
             rect(&mut d, f, f64::from(i) * 70.0, 10.0, 60.0, 160.0, ["FF3300", "33CC66", "3366FF", "222222"][i as usize]);
         }
         // After the masked run: drawn as is.
@@ -178,7 +178,7 @@ fn effect_scenes() -> Vec<(String, Document, NodeId, View)> {
         let (mut d, p) = new_doc();
         let mut td = TextData::new("Shadowed");
         td.style.font_size = 40.0;
-        let t = d.create(p, NodeKind::Text(td), "T", 20.0, 20.0, 260.0, 60.0).unwrap();
+        let t = d.create(p, NodeKind::Text(td.into()), "T", 20.0, 20.0, 260.0, 60.0).unwrap();
         d.get_mut(t).unwrap().effects = vec![shadow(10.0, (3.0, 5.0), 0.0, false)];
         let r = rect(&mut d, p, 60.0, 110.0, 120.0, 50.0, "33AA77");
         let n = d.get_mut(r).unwrap();
@@ -253,13 +253,13 @@ fn scenes() -> Vec<(String, Document, NodeId, View)> {
         let (mut d, p) = new_doc();
         let mut td = TextData::new("Hello, GPU canvas");
         td.style.font_size = 28.0;
-        d.create(p, NodeKind::Text(td), "T", 4.0, 4.0, 300.0, 40.0).unwrap();
+        d.create(p, NodeKind::Text(td.into()), "T", 4.0, 4.0, 300.0, 40.0).unwrap();
         out.push(("text".into(), d.clone(), p, v(300, 48, 1.0)));
         out.push(("text @2x".into(), d, p, v(600, 96, 2.0)));
     }
     {
         let (mut d, p) = new_doc();
-        d.images.insert("parity-photo".into(), ImageData { bytes: Arc::new(photo()), width: 64, height: 64 });
+        d.images.insert("parity-photo".into(), ImageData::new(Arc::new(photo()), 64, 64));
         let e = d.create(p, ellipse(), "E", 10.0, 10.0, 120.0, 90.0).unwrap();
         d.get_mut(e).unwrap().fills = vec![Paint::image("parity-photo", ImageScaleMode::Fill)];
         let r = rect(&mut d, p, 140.0, 10.0, 90.0, 90.0, "000000");
@@ -395,7 +395,7 @@ fn images_still_draw_after_a_tile_without_any() {
     let Ok(gpu) = Gpu::new() else { return };
     let mut gp = GpuTilePainter::new(gpu);
     let (mut d, p) = new_doc();
-    d.images.insert("parity-photo".into(), ImageData { bytes: Arc::new(photo()), width: 64, height: 64 });
+    d.images.insert("parity-photo".into(), ImageData::new(Arc::new(photo()), 64, 64));
     let r = rect(&mut d, p, 10.0, 10.0, 200.0, 200.0, "000000");
     d.get_mut(r).unwrap().fills = vec![Paint::image("parity-photo", ImageScaleMode::Fill)];
     rect(&mut d, p, 3000.0, 10.0, 50.0, 50.0, "00FF00");
@@ -439,7 +439,7 @@ fn a_device_error_is_logged_not_fatal() {
 fn solid_image(d: &mut Document, name: &str, side: u32, c: [u8; 3]) {
     let mut p = Pixmap::new(side, side).unwrap();
     p.fill(tiny_skia::Color::from_rgba8(c[0], c[1], c[2], 255));
-    d.images.insert(name.into(), ImageData { bytes: Arc::new(figcraft_render::encode_png(&p).unwrap()), width: side, height: side });
+    d.images.insert(name.into(), ImageData::new(Arc::new(figcraft_render::encode_png(&p).unwrap()), side, side));
 }
 
 const COLOURS: [[u8; 3]; 8] =

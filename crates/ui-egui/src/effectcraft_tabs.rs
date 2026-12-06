@@ -71,7 +71,7 @@ const PLUG_WAIT: Duration = Duration::from_secs(60);
 pub(crate) fn text(host: &mut EcHost, ui: &mut egui::Ui, rect: Rect) {
     let ctx = ui.ctx().clone();
     let t = host.tokens();
-    let id = egui::Id::new(("figcraft-ec-text-split", host.path()));
+    let id = egui::Id::unique(("figcraft-ec-text-split", host.path()));
     let share = ctx.data(|d| d.get_temp::<f32>(id)).filter(|s| s.is_finite()).unwrap_or(CHARACTER_SHARE);
     let usable = (rect.height() - DIVIDER).max(0.0);
     let top_h = if usable >= 2.0 * MIN_PART { (usable * share).clamp(MIN_PART, usable - MIN_PART) } else { usable * 0.5 };
@@ -118,11 +118,11 @@ pub(crate) fn markers(host: &mut EcHost, ui: &mut egui::Ui, rect: Rect) {
     let comp_r = Rect::from_min_size(pos2(rect.min.x + 6.0, rect.min.y + 4.0), vec2(w, BAR - 8.0));
     let layer_r = Rect::from_min_size(pos2(comp_r.max.x + 6.0, comp_r.min.y), comp_r.size());
     let mut run = None;
-    if widgets::text_button(ui, comp_r, "Add Comp Marker", false, &t, egui::Id::new(("figcraft-ec-add-marker", "comp"))).clicked() && has_comp {
+    if widgets::text_button(ui, comp_r, "Add Comp Marker", false, &t, egui::Id::unique(("figcraft-ec-add-marker", "comp"))).clicked() && has_comp {
         run = Some(("comp.addMarker", json!({})));
     }
     host.auto_mut().add("figcraft.markers.addComp", comp_r, "Add Comp Marker");
-    let layer_resp = widgets::text_button(ui, layer_r, "Add Layer Marker", false, &t, egui::Id::new(("figcraft-ec-add-marker", "layer")));
+    let layer_resp = widgets::text_button(ui, layer_r, "Add Layer Marker", false, &t, egui::Id::unique(("figcraft-ec-add-marker", "layer")));
     host.auto_mut().add("figcraft.markers.addLayer", layer_r, "Add Layer Marker");
     if layer_resp.clicked() {
         if selected.is_empty() {
@@ -227,7 +227,7 @@ pub(crate) fn frame(app: &mut FigApp, ctx: &egui::Context) {
     let mut a = markers_ui::DialogAnswer::default();
     let title = shown.draft.title.clone();
     let frame = egui::Frame::window(&ctx.style_of(ctx.theme())).fill(t.panel_bg).inner_margin(egui::Margin::same(18));
-    let modal = egui::Modal::new(egui::Id::new("figcraft-ec-marker-dialog")).frame(frame).show(ctx, |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("figcraft-ec-marker-dialog")).frame(frame).show(ctx, |ui| {
         ui.set_max_width(520.0);
         ui.label(egui::RichText::new(&title).strong().size(14.0));
         ui.add_space(6.0);

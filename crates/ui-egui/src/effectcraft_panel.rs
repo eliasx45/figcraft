@@ -450,7 +450,7 @@ impl TimelineHost for EcHost {
         TimelineParts { session: self.ec.session_mut(), ui: &mut self.ui, auto: &mut self.auto, tokens: self.tokens }
     }
     fn id_scope(&self) -> Option<egui::Id> {
-        Some(egui::Id::new(("figcraft-effectcraft-timeline", self.ec.path())))
+        Some(egui::Id::unique(("figcraft-effectcraft-timeline", self.ec.path())))
     }
     /// As EffectCraft's menus: edits in an expanded precomp go to it ([`hosted::inline`]), the
     /// Timeline's UI commands (Graph Editor, zoom, reveal keys…) run on the panel

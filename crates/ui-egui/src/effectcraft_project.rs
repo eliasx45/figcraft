@@ -84,7 +84,7 @@ const SIDES: [(Side, &str, &str, &str); 5] = [
 ];
 
 fn side_id(host: &EcHost) -> egui::Id {
-    egui::Id::new(("figcraft-ec-side", host.path()))
+    egui::Id::unique(("figcraft-ec-side", host.path()))
 }
 
 /// The tab the column of `host`'s Timeline shows.
@@ -121,7 +121,7 @@ pub(crate) enum Ask {
 }
 
 fn asks_id() -> egui::Id {
-    egui::Id::new("figcraft-ec-project-asks")
+    egui::Id::unique("figcraft-ec-project-asks")
 }
 
 fn push_asks(ctx: &egui::Context, asks: Vec<Ask>) {
@@ -155,7 +155,7 @@ pub(crate) fn side(host: &mut EcHost, ui: &mut egui::Ui, rect: Rect) {
         let font = if on { Tokens::semibold(11.5) } else { Tokens::ui(11.5) };
         let g = painter.layout_no_wrap(label.to_string(), font, if on { t.text } else { t.text_dim });
         let r = Rect::from_min_size(pos2(x, tabs.min.y), vec2(g.size().x + 16.0, TABS));
-        let resp = ui.interact(r.intersect(tabs), egui::Id::new(("figcraft-ec-side-tab", key, host.path())), Sense::click());
+        let resp = ui.interact(r.intersect(tabs), egui::Id::unique(("figcraft-ec-side-tab", key, host.path())), Sense::click());
         painter.galley(pos2(r.min.x + 8.0, r.center().y - g.size().y / 2.0), g, t.text);
         if on {
             painter.hline(r.x_range(), tabs.max.y - 1.0, Stroke::new(2.0, t.accent));
@@ -307,7 +307,7 @@ pub(crate) struct FileDrop {
 }
 
 fn drop_id() -> egui::Id {
-    egui::Id::new("figcraft-ec-file-drop")
+    egui::Id::unique("figcraft-ec-file-drop")
 }
 
 /// Where files dropped (or dragged) at screen point `at` go, if a card or its Timeline takes them.
@@ -353,7 +353,7 @@ pub(crate) fn claim_drops(app: &FigApp, ctx: &egui::Context) -> Vec<PathBuf> {
 
 /// The Timeline's layer (panel units → screen), as `effectcraft_panel_ui` draws it.
 fn panel_layer() -> egui::LayerId {
-    egui::LayerId::new(egui::Order::Middle, egui::Id::new("effectcraft_canvas_timeline"))
+    egui::LayerId::new(egui::Order::Middle, egui::Id::unique("effectcraft_canvas_timeline"))
 }
 
 /// Screen point `p` in the Timeline's own coordinates.
@@ -423,7 +423,8 @@ fn drop_preview(app: &FigApp, ctx: &egui::Context) {
     }
     let Some(at) = at else { return };
     let accent = crate::theme::Tokens::get(ctx).accent;
-    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("figcraft-ec-drop"))).with_clip_rect(app.canvas.rect);
+    let painter =
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("figcraft-ec-drop"))).with_clip_rect(app.canvas.rect);
     match drop_target(app, at) {
         Some(DropTo::Card(id)) => {
             if let Some(r) = app.session.doc().ok().and_then(|d| super::screen_rect(app, d, id)) {
@@ -523,11 +524,11 @@ struct Dialog {
 }
 
 fn dialog_id() -> egui::Id {
-    egui::Id::new("figcraft-ec-new-comp")
+    egui::Id::unique("figcraft-ec-new-comp")
 }
 
 fn last_draft_id() -> egui::Id {
-    egui::Id::new("figcraft-ec-new-comp-last")
+    egui::Id::unique("figcraft-ec-new-comp-last")
 }
 
 /// Open EffectCraft's New Composition settings for a comp going to `to` (the last settings, as

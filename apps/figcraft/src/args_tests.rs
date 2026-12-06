@@ -3,7 +3,7 @@
 use crate::args::{Args, file_url_path, is_invite, parse};
 
 fn args(a: &[&str]) -> Vec<String> {
-    a.iter().map(|s| s.to_string()).collect()
+    a.iter().map(ToString::to_string).collect()
 }
 
 #[test]
@@ -71,4 +71,24 @@ fn file_urls_are_paths() {
     for bad in ["file://server/share/a.svg", "file:///broken%2", "file:///bad%zz", "file:///%FF", "file:", "fi", "ü€file:///x"] {
         assert_eq!(file_url_path(bad), None, "{bad}");
     }
+}
+
+#[test]
+fn allowed_servers_confine_with_the_roots_and_never_carry_a_key() {
+    let server = "--automation-allow-server=wss://figcraft.example.com/team";
+    // Without roots nothing is confined, so an allowlist would only mislead: it stops the app.
+    assert!(parse(&args(&[server])).roots().is_err());
+    assert!(parse(&args(&[])).roots().is_ok_and(|r| r.is_none()));
+
+    let dir = std::env::temp_dir().join(format!("figcraft-allow-server-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = format!("--automation-write-root={}", dir.display());
+    let roots = parse(&args(&[&root, server])).roots().unwrap().unwrap();
+    assert!(roots.allowed_servers().iter().all(|s| s.starts_with("wss://figcraft.example.com") && s.contains("/team")));
+    assert!(parse(&args(&[&root])).roots().unwrap().unwrap().allowed_servers().is_empty());
+    for bad in ["wss://figcraft.example.com/?key=secret", "https://figcraft.example.com/", ""] {
+        let refused = parse(&args(&[&root, "--automation-allow-server", bad])).roots();
+        assert!(refused.as_ref().is_err_and(|e| !e.contains("secret")), "{bad}: {refused:?}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }

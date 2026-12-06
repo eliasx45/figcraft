@@ -280,11 +280,118 @@ fn ts_affine(t: tiny_skia::Transform) -> Affine {
     Affine::new([f64::from(t.sx), f64::from(t.ky), f64::from(t.kx), f64::from(t.sy), f64::from(t.tx), f64::from(t.ty)])
 }
 
+/// Cuts a drop shadow cast at `offset` where it is hidden behind the layer: what its paints
+/// `cover` (their outlines at `xf`), else its `pixels`.
+fn hide_behind(
+    sc: &mut Scene,
+    region: Rect,
+    offset: (f64, f64),
+    cover: Option<&[figcraft_render::shadow::Outline]>,
+    xf: Affine,
+    pixels: &dyn Fn(&mut Scene),
+) {
+    let moved = Rect::new(region.x0 + offset.0, region.y0 + offset.1, region.x1 + offset.0, region.y1 + offset.1);
+    sc.push_layer(Fill::NonZero, peniko::BlendMode::new(Mix::Normal, Compose::DestOut), 1.0, Affine::IDENTITY, &region.union(moved));
+    match cover {
+        Some(outlines) => {
+            for (path, rule) in outlines {
+                sc.fill(fill_rule(*rule), xf, peniko::Color::new([1.0, 1.0, 1.0, 1.0]), None, path);
+            }
+        }
+        None => pixels(sc),
+    }
+    sc.pop_layer();
+}
+
+/// A layer's grains over its `pixels`, at their alpha, each blended with its noise's mode.
+fn draw_grains(sc: &mut Scene, scale: f64, region: Rect, noise_passes: &[(Pass, BlendMode)], pixels: &dyn Fn(&mut Scene)) {
+    let dest_in = peniko::BlendMode::new(Mix::Normal, Compose::DestIn);
+    for (p, blend) in noise_passes {
+        let (brush, bxf) = fx_brush(scale, p);
+        let brush = match brush {
+            peniko::Brush::Image(mut im) => {
+                im.sampler.quality = ImageQuality::Low;
+                peniko::Brush::Image(im)
+            }
+            b => b,
+        };
+        sc.push_layer(Fill::NonZero, mode(*blend), 1.0, Affine::IDENTITY, &region);
+        sc.fill(Fill::NonZero, Affine::IDENTITY, &brush, Some(bxf), &p.region);
+        sc.push_layer(Fill::NonZero, dest_in, 1.0, Affine::IDENTITY, &region);
+        pixels(sc);
+        sc.pop_layer();
+        sc.pop_layer();
+    }
+}
+
+/// The texture of a layer's grains `nz` over `nr` (none: no grains to draw there).
+fn noise_pass(nz: &figcraft_doc::Noise, seed: u32, xf: Affine, scale: f64, nr: Rect) -> Result<Option<Pass>, Fallback> {
+    let density = if nz.density.is_finite() { nz.density.clamp(0.0, 1.0) as f32 } else { 0.0 };
+    if density <= 0.0 {
+        return Ok(None);
+    }
+    let (gx, gy) = nz.grain();
+    let (gx, gy) = (gx * 2.0, gy * 2.0);
+    let tex = Affine::scale(scale) * Affine::translate((-nr.x0, -nr.y0)) * xf;
+    let det = tex.determinant();
+    if !(det.is_finite() && det.abs() > 1e-12) {
+        return Ok(None);
+    }
+    let cells = (Affine::scale_non_uniform(1.0 / gx, 1.0 / gy) * tex.inverse()).as_coeffs();
+    let g = effects::Grains {
+        cells,
+        seed,
+        mode: match nz.mode {
+            figcraft_doc::NoiseMode::Mono => 0,
+            figcraft_doc::NoiseMode::Duo => 1,
+            figcraft_doc::NoiseMode::Multi => 2,
+        },
+        density,
+        c1: nz.color.sanitized(),
+        c2: nz.secondary.sanitized(),
+        multi_alpha: if nz.opacity.is_finite() { nz.opacity.clamp(0.0, 1.0) } else { 0.0 },
+    };
+    let (w, h) = effects::texture_size(nr, scale, 1).ok_or("noise too large for the GPU")?;
+    let image = placeholder(w, h, true);
+    Ok(Some(Pass { source: Source::Content, kind: Kind::Noise(g), k: 1, out: 1, src: (w, h), shape: None, image, region: nr }))
+}
+
+/// The effects of a node the GPU draws, by kind.
+struct GpuEffects<'a> {
+    shadows: Vec<&'a Shadow>,
+    inners: Vec<&'a Shadow>,
+    noises: Vec<&'a figcraft_doc::Noise>,
+    /// Blurs one after another blur as one Gaussian (their variances add).
+    layer_var: f64,
+    back: Option<f64>,
+}
+
+/// `n`'s visible effects by kind, or what the GPU doesn't draw of them.
+fn gpu_effects(n: &Node) -> Result<GpuEffects<'_>, Fallback> {
+    let mut fx = GpuEffects { shadows: Vec::new(), inners: Vec::new(), noises: Vec::new(), layer_var: 0.0, back: None };
+    for e in n.effects.iter().filter(|e| e.visible) {
+        match &e.kind {
+            EffectKind::DropShadow(s) => fx.shadows.push(s),
+            EffectKind::InnerShadow(s) => fx.inners.push(s),
+            // The CPU blurs grains drawn before a layer blur.
+            EffectKind::LayerBlur(b) if !b.is_progressive() && fx.noises.is_empty() => fx.layer_var += (b.sanitized().radius / 2.0).powi(2),
+            EffectKind::BackgroundBlur(b) if !b.is_progressive() && fx.back.is_none() => fx.back = Some(b.sanitized().radius / 2.0),
+            EffectKind::Noise(nz) => fx.noises.push(nz),
+            _ => return Err("effects (texture, glass, progressive or repeated background blurs, noise under a layer blur)"),
+        }
+    }
+    fx.back = fx.back.filter(|s| *s > 0.0);
+    if fx.back.is_some() && fx.layer_var > 0.0 {
+        return Err("a background blur with a layer blur");
+    }
+    Ok(fx)
+}
+
 impl Builder<'_> {
     /// A paint as the CPU renderer's pixels at `scale` (the scene now belongs to it).
     fn sample(&mut self, p: &Paint, w: f64, h: f64, scale: f64) -> Option<Prepared> {
         self.sampled = true;
-        prepare_at(p, w, h, scale, self.doc, 0.0)
+        prepare_at(p, w, h, scale, self.doc, 0.0, true)
     }
 
     /// The page's layers (or only `solo`, where it is).
@@ -338,27 +445,7 @@ impl Builder<'_> {
     /// with a layer blur) and its grains.
     fn with_effects(&mut self, sc: &mut Scene, n: &Node, xf: Affine, depth: usize) -> Result<(), Fallback> {
         let doc = self.doc;
-        let mut shadows: Vec<&Shadow> = Vec::new();
-        let mut inners: Vec<&Shadow> = Vec::new();
-        let mut noises: Vec<&figcraft_doc::Noise> = Vec::new();
-        // Blurs one after another blur as one Gaussian (their variances add).
-        let mut layer_var = 0.0;
-        let mut back = None;
-        for e in n.effects.iter().filter(|e| e.visible) {
-            match &e.kind {
-                EffectKind::DropShadow(s) => shadows.push(s),
-                EffectKind::InnerShadow(s) => inners.push(s),
-                // The CPU blurs grains drawn before a layer blur.
-                EffectKind::LayerBlur(b) if !b.is_progressive() && noises.is_empty() => layer_var += (b.sanitized().radius / 2.0).powi(2),
-                EffectKind::BackgroundBlur(b) if !b.is_progressive() && back.is_none() => back = Some(b.sanitized().radius / 2.0),
-                EffectKind::Noise(nz) => noises.push(nz),
-                _ => return Err("effects (texture, glass, progressive or repeated background blurs, noise under a layer blur)"),
-            }
-        }
-        let back = back.filter(|s| *s > 0.0);
-        if back.is_some() && layer_var > 0.0 {
-            return Err("a background blur with a layer blur");
-        }
+        let GpuEffects { shadows, inners, noises, layer_var, back } = gpu_effects(n)?;
         let scale = self.scale;
         if !(scale.is_finite() && scale > 0.0) {
             return Err("scale");
@@ -532,37 +619,11 @@ impl Builder<'_> {
         };
         let mut noise_passes = Vec::new();
         for nz in &noises {
-            let density = if nz.density.is_finite() { nz.density.clamp(0.0, 1.0) as f32 } else { 0.0 };
-            if density <= 0.0 {
-                continue;
-            }
-            let (gx, gy) = nz.grain();
-            let (gx, gy) = (gx * 2.0, gy * 2.0);
             let nr = crop(2.0 / scale);
             let nr = if nr.width() > 0.0 && nr.height() > 0.0 { nr } else { region };
-            let tex = Affine::scale(scale) * Affine::translate((-nr.x0, -nr.y0)) * xf;
-            let det = tex.determinant();
-            if !(det.is_finite() && det.abs() > 1e-12) {
-                continue;
+            if let Some(p) = noise_pass(nz, n.id.0 as u32, xf, scale, nr)? {
+                noise_passes.push((p, nz.blend));
             }
-            let cells = (Affine::scale_non_uniform(1.0 / gx, 1.0 / gy) * tex.inverse()).as_coeffs();
-            let g = effects::Grains {
-                cells,
-                seed: n.id.0 as u32,
-                mode: match nz.mode {
-                    figcraft_doc::NoiseMode::Mono => 0,
-                    figcraft_doc::NoiseMode::Duo => 1,
-                    figcraft_doc::NoiseMode::Multi => 2,
-                },
-                density,
-                c1: nz.color.sanitized(),
-                c2: nz.secondary.sanitized(),
-                multi_alpha: if nz.opacity.is_finite() { nz.opacity.clamp(0.0, 1.0) } else { 0.0 },
-            };
-            let (w, h) = effects::texture_size(nr, scale, 1).ok_or("noise too large for the GPU")?;
-            let image = placeholder(w, h, true);
-            noise_passes
-                .push((Pass { source: Source::Content, kind: Kind::Noise(g), k: 1, out: 1, src: (w, h), shape: None, image, region: nr }, nz.blend));
         }
 
         // The content, and what the layer's pixels are (blurred, with a layer blur): hide grains
@@ -589,18 +650,7 @@ impl Builder<'_> {
             sc.push_layer(Fill::NonZero, mode(s.blend), op, at, &region);
             sc.fill(Fill::NonZero, at, &brush, Some(bxf), &p.region);
             if !s.show_behind {
-                // Hidden behind what the layer's paints cover (or its pixels).
-                let moved = Rect::new(region.x0 + s.offset.0, region.y0 + s.offset.1, region.x1 + s.offset.0, region.y1 + s.offset.1);
-                sc.push_layer(Fill::NonZero, peniko::BlendMode::new(Mix::Normal, Compose::DestOut), 1.0, Affine::IDENTITY, &region.union(moved));
-                match (&cover, &blurred) {
-                    (Some(outlines), _) => {
-                        for (path, rule) in outlines {
-                            sc.fill(fill_rule(*rule), xf, peniko::Color::new([1.0, 1.0, 1.0, 1.0]), None, path);
-                        }
-                    }
-                    (None, _) => pixels(sc),
-                }
-                sc.pop_layer();
+                hide_behind(sc, region, s.offset, cover.as_deref(), xf, &pixels);
             }
             sc.pop_layer();
         }
@@ -636,23 +686,7 @@ impl Builder<'_> {
             sc.pop_layer();
             sc.pop_layer();
         }
-        for (p, blend) in &noise_passes {
-            // Grains at the alpha of the pixels under them, blended with the noise's mode.
-            let (brush, bxf) = fx_brush(scale, p);
-            let brush = match brush {
-                peniko::Brush::Image(mut im) => {
-                    im.sampler.quality = ImageQuality::Low;
-                    peniko::Brush::Image(im)
-                }
-                b => b,
-            };
-            sc.push_layer(Fill::NonZero, mode(*blend), 1.0, Affine::IDENTITY, &region);
-            sc.fill(Fill::NonZero, Affine::IDENTITY, &brush, Some(bxf), &p.region);
-            sc.push_layer(Fill::NonZero, dest_in, 1.0, Affine::IDENTITY, &region);
-            pixels(sc);
-            sc.pop_layer();
-            sc.pop_layer();
-        }
+        draw_grains(sc, scale, region, &noise_passes, &pixels);
         if layer {
             sc.pop_layer();
             self.open -= 1;

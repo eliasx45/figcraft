@@ -76,7 +76,7 @@ const NODE_BYTES: u64 = 512;
 #[derive(Default)]
 struct Drawn {
     nodes: Vec<Arc<Node>>,
-    images: Vec<Option<Arc<Vec<u8>>>>,
+    images: Vec<Option<figcraft_doc::ImageData>>,
 }
 
 impl Drawn {
@@ -86,7 +86,7 @@ impl Drawn {
             let Some(node) = doc.node_arc(id) else { continue };
             for p in node.fills.iter().chain(&node.strokes) {
                 if let figcraft_color::PaintKind::Image(img) = &p.kind {
-                    d.images.push(doc.images.get(&img.image).map(|i| i.bytes.clone()));
+                    d.images.push(doc.images.get(&img.image).cloned());
                 }
             }
             d.nodes.push(node.clone());
@@ -95,8 +95,14 @@ impl Drawn {
     }
 
     fn same(&self, other: &Drawn) -> bool {
-        let img = |a: &Option<Arc<Vec<u8>>>, b: &Option<Arc<Vec<u8>>>| match (a, b) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        // In memory: the same bytes (pointers, never a byte compare on this hot path); a lazy
+        // image: the same file entry (what `ImageData`'s equality checks first).
+        let img = |a: &Option<figcraft_doc::ImageData>, b: &Option<figcraft_doc::ImageData>| match (a, b) {
+            (Some(a), Some(b)) => match (a.as_in_memory(), b.as_in_memory()) {
+                (Some(x), Some(y)) => Arc::ptr_eq(x, y),
+                (None, None) => a == b,
+                _ => false,
+            },
             (None, None) => true,
             _ => false,
         };

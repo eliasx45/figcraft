@@ -71,7 +71,7 @@ fn closing_with_unsaved_timeline_edits_asks_and_save_saves_the_ecproj() {
     assert_eq!(then(&u), Some(Then::Close), "the window waits for the answer");
     assert!(!u.app.ui.quit);
     u.frame(vec![]);
-    assert!(u.ctx.memory(|m| m.area_rect(egui::Id::new(Some("Unsaved EffectCraft edits"))).is_some()), "the question is on screen");
+    assert!(u.ctx.memory(|m| m.area_rect(egui::Id::unique(Some("Unsaved EffectCraft edits"))).is_some()), "the question is on screen");
     super::answer(&mut u.app, &ctx, Answer::Save);
     assert!(then(&u).is_none());
     assert!(!super::dirty(&u.app), "saved");

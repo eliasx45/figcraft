@@ -21,8 +21,8 @@
 //!   is a hand fix: counted and queued ([`take_news`]) so Ghostex's Learn tab can ask "why" later.
 //! - Control: `canvas.portal.open | close | list | raise | move` ([`control`]).
 
-use egui::{Color32, CornerRadius, Pos2, Rect, Stroke, Vec2, pos2, vec2};
 use effectcraft_ui_egui::panels::timeline::TimelineHost;
+use egui::{Color32, CornerRadius, Pos2, Rect, Stroke, Vec2, pos2, vec2};
 use figcraft_doc::{EcComp, NodeId};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -188,7 +188,12 @@ pub(crate) fn has_pointer(app: &FigApp, ctx: &egui::Context, canvas_drag: bool) 
     }
     let pass = ctx.cumulative_pass_nr();
     let rects = st.rects.as_ref().filter(|(p, _)| p.saturating_add(1) >= pass).map_or(&[][..], |(_, r)| r.as_slice());
-    super::panel_has_pointer(rects, ctx.input(|i| i.pointer.hover_pos()), ctx.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_down())), false)
+    super::panel_has_pointer(
+        rects,
+        ctx.input(|i| i.pointer.hover_pos()),
+        ctx.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_down())),
+        false,
+    )
 }
 
 /// Whether screen point `p` is on a portal (as last drawn).
@@ -254,12 +259,7 @@ fn target(app: &FigApp, p: &Value) -> Result<NodeId, String> {
 
 /// Open a `kind` portal on card `card`; its id.
 pub(crate) fn open(app: &mut FigApp, kind: Kind, card: NodeId) -> Result<u64, String> {
-    let c = app
-        .session
-        .doc()
-        .ok()
-        .and_then(|d| d.node(card)?.effectcraft.as_deref().cloned())
-        .ok_or("that layer isn't an EffectCraft card")?;
+    let c = app.session.doc().ok().and_then(|d| d.node(card)?.effectcraft.as_deref().cloned()).ok_or("that layer isn't an EffectCraft card")?;
     let path = std::path::PathBuf::from(&c.project);
     if c.project.is_empty() || !path.is_file() {
         return Err("the card's EffectCraft project isn't saved yet".into());
@@ -281,7 +281,8 @@ pub(crate) fn open(app: &mut FigApp, kind: Kind, card: NodeId) -> Result<u64, St
     if kind == Kind::Graph {
         // The Graph Editor shows the animated properties of the selected layers: all of them.
         let s = host.session_mut();
-        let animated: Vec<_> = s.active_comp().map(|comp| comp.layers.iter().filter(|l| l.props.any_animated()).map(|l| l.id).collect()).unwrap_or_default();
+        let animated: Vec<_> =
+            s.active_comp().map(|comp| comp.layers.iter().filter(|l| l.props.any_animated()).map(|l| l.id).collect()).unwrap_or_default();
         s.state.selected_layers = animated;
         let tl = &mut host.ui_mut().timeline;
         tl.graph_editor = true;
@@ -292,7 +293,10 @@ pub(crate) fn open(app: &mut FigApp, kind: Kind, card: NodeId) -> Result<u64, St
     let n = st.list.len() as f32;
     let canvas = app.canvas.rect;
     let size = kind.size().min(canvas.size() - vec2(20.0, 20.0)).max(MIN_SIZE);
-    let at = vec2((canvas.width() * 0.36 + n * 26.0).min(canvas.width() - size.x - 10.0).max(10.0), (canvas.height() * 0.18 + n * 26.0).min(canvas.height() - 60.0).max(10.0));
+    let at = vec2(
+        (canvas.width() * 0.36 + n * 26.0).min(canvas.width() - size.x - 10.0).max(10.0),
+        (canvas.height() * 0.18 + n * 26.0).min(canvas.height() - 60.0).max(10.0),
+    );
     let id = st.next;
     st.list.push(Portal {
         id,
@@ -381,22 +385,25 @@ pub(crate) fn frame(app: &mut FigApp, ctx: &egui::Context) {
     if let Some((card, at)) = st.menu {
         let mut pick = None;
         let mut keep = true;
-        let r = egui::Area::new(egui::Id::new("effectcraft_portal_menu")).order(egui::Order::Foreground).fixed_pos(at + vec2(-70.0, 14.0)).show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.set_min_width(150.0);
-                ui.label(egui::RichText::new("◎ Open as portal").strong());
-                for k in [Kind::Graph, Kind::Layers, Kind::Text] {
-                    let hint = match k {
-                        Kind::Graph => "eases",
-                        Kind::Layers => "timeline",
-                        Kind::Text => "text layers",
-                    };
-                    if ui.button(format!("{}  {}   ·  {hint}", k.icon(), k.label())).clicked() {
-                        pick = Some(k);
+        let r = egui::Area::new(egui::Id::unique("effectcraft_portal_menu")).order(egui::Order::Foreground).fixed_pos(at + vec2(-70.0, 14.0)).show(
+            ctx,
+            |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(150.0);
+                    ui.label(egui::RichText::new("◎ Open as portal").strong());
+                    for k in [Kind::Graph, Kind::Layers, Kind::Text] {
+                        let hint = match k {
+                            Kind::Graph => "eases",
+                            Kind::Layers => "timeline",
+                            Kind::Text => "text layers",
+                        };
+                        if ui.button(format!("{}  {}   ·  {hint}", k.icon(), k.label())).clicked() {
+                            pick = Some(k);
+                        }
                     }
-                }
-            });
-        });
+                });
+            },
+        );
         rects.push(r.response.rect);
         if ctx.input(|i| i.pointer.any_pressed()) && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| !r.response.rect.contains(p)) {
             keep = false;
@@ -435,7 +442,8 @@ pub(crate) fn frame(app: &mut FigApp, ctx: &egui::Context) {
     let mut seeks = Vec::new();
     let mut app_changed = false;
     let mut fixes: Vec<(usize, String)> = Vec::new();
-    let card_c: Vec<Option<EcComp>> = st.list.iter().map(|p| app.session.doc().ok().and_then(|d| d.node(p.card)?.effectcraft.as_deref().cloned())).collect();
+    let card_c: Vec<Option<EcComp>> =
+        st.list.iter().map(|p| app.session.doc().ok().and_then(|d| d.node(p.card)?.effectcraft.as_deref().cloned())).collect();
     for (i, p) in st.list.iter_mut().enumerate() {
         let Some(c) = card_c[i].clone() else {
             // The card is gone.
@@ -463,7 +471,7 @@ pub(crate) fn frame(app: &mut FigApp, ctx: &egui::Context) {
         }
         let rev0 = p.host.session().revision;
         let r = p.rect(canvas);
-        let id = egui::Id::new(("effectcraft_portal", p.id));
+        let id = egui::Id::unique(("effectcraft_portal", p.id));
         let mut close_it = false;
         let title = p.title();
         let read_only = p.host.read_only().map(str::to_string);
@@ -474,7 +482,12 @@ pub(crate) fn frame(app: &mut FigApp, ctx: &egui::Context) {
             // The mock's frame: a magenta ring and a soft halo.
             painter.rect_filled(r.expand(5.0), CornerRadius::same(22), MAG.gamma_multiply(0.12));
             painter.rect_filled(r, CornerRadius::same(16), tokens.panel);
-            painter.rect_stroke(r, CornerRadius::same(16), Stroke::new(1.0, MAG.gamma_multiply(if p.focused { 0.9 } else { 0.55 })), egui::StrokeKind::Outside);
+            painter.rect_stroke(
+                r,
+                CornerRadius::same(16),
+                Stroke::new(1.0, MAG.gamma_multiply(if p.focused { 0.9 } else { 0.55 })),
+                egui::StrokeKind::Outside,
+            );
             let head = Rect::from_min_size(r.min, vec2(r.width(), HEAD_H));
             painter.hline(head.x_range(), head.max.y, Stroke::new(1.0, tokens.border));
             // The header drags the portal (its buttons excepted).
@@ -524,7 +537,10 @@ pub(crate) fn frame(app: &mut FigApp, ctx: &egui::Context) {
             }
             for k in 1..=3 {
                 let d = k as f32 * 3.5;
-                painter.line_segment([pos2(r.max.x - 4.0 - d, r.max.y - 4.0), pos2(r.max.x - 4.0, r.max.y - 4.0 - d)], Stroke::new(1.0, tokens.text_secondary));
+                painter.line_segment(
+                    [pos2(r.max.x - 4.0 - d, r.max.y - 4.0), pos2(r.max.x - 4.0, r.max.y - 4.0 - d)],
+                    Stroke::new(1.0, tokens.text_secondary),
+                );
             }
         });
         if !down {
@@ -575,7 +591,7 @@ pub(crate) fn frame(app: &mut FigApp, ctx: &egui::Context) {
 /// layer's text (`layer.setText`, one undo step). Returns the hand fix it made, if any.
 fn text_body(ui: &mut egui::Ui, p: &mut Portal, body: Rect, read_only: bool, t: &crate::theme::Tokens) -> Option<String> {
     let rev = p.host.session().revision;
-    let typing = ui.ctx().memory(|m| m.focused()).is_some_and(|f| p.texts.iter().any(|r| f == egui::Id::new(("portal_text", p.id, r.layer))));
+    let typing = ui.ctx().memory(|m| m.focused()).is_some_and(|f| p.texts.iter().any(|r| f == egui::Id::unique(("portal_text", p.id, r.layer))));
     if p.texts_rev != Some(rev) && !typing {
         p.texts_rev = Some(rev);
         let s = p.host.session();
@@ -604,7 +620,10 @@ fn text_body(ui: &mut egui::Ui, p: &mut Portal, body: Rect, read_only: bool, t: 
             }
             for row in p.texts.iter_mut() {
                 ui.label(egui::RichText::new(&row.name).small().color(t.text_secondary));
-                let edit = egui::TextEdit::singleline(&mut row.buf).id(egui::Id::new(("portal_text", p.id, row.layer))).desired_width(f32::INFINITY).interactive(!read_only);
+                let edit = egui::TextEdit::singleline(&mut row.buf)
+                    .id(egui::Id::unique(("portal_text", p.id, row.layer)))
+                    .desired_width(f32::INFINITY)
+                    .interactive(!read_only);
                 let resp = ui.add(edit);
                 let enter = resp.lost_focus() || (resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                 if enter && row.buf != row.was && set.is_none() {

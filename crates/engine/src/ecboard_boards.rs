@@ -123,7 +123,7 @@ impl Builder<'_> {
         let name: String = text.lines().next().unwrap_or("Text").chars().take(48).collect();
         let mut n = Node::new(
             self.doc.alloc_id(),
-            NodeKind::Text(td),
+            NodeKind::Text(td.into()),
             if name.trim().is_empty() { "Text".to_string() } else { name },
             width.max(1.0),
             size * 1.4,
@@ -153,7 +153,7 @@ impl Builder<'_> {
         let Some((_, d)) = GRAPHS.iter().find(|(n, _)| *n == name) else { return Ok(()) };
         let Ok(mut path) = BezPath::from_svg(d) else { return Ok(()) };
         path.apply_affine(Affine::scale(k));
-        let mut n = Node::new(self.doc.alloc_id(), NodeKind::Vector { network: VectorNetwork::from_path(&path) }, name, 34.0 * k, 20.0 * k);
+        let mut n = Node::new(self.doc.alloc_id(), NodeKind::Vector { network: VectorNetwork::from_path(&path).into() }, name, 34.0 * k, 20.0 * k);
         n.strokes = vec![Paint::solid(GRAPH_INK)];
         n.stroke.weight = 1.5 * k;
         n.stroke.align = StrokeAlign::Center;

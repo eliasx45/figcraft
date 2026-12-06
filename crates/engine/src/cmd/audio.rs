@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 use super::CommandSpec;
-use crate::params::*;
+use crate::params::{boolean, color, get, num, num_or, opt_id, opt_index, req_targets, string};
 use crate::{EngineError, Result, Session, bad, spec};
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -89,7 +89,8 @@ const PX_PER_SECOND: f64 = 100.0;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn read_path(path: &str) -> Result<Vec<u8>> {
-    crate::file_access::read(path)
+    // Upstream reads files only with a cap: as big as a document may be.
+    crate::file_access::read_capped(path, crate::cmd::file::MAX_DOCUMENT_FILE)
 }
 
 #[cfg(target_arch = "wasm32")]

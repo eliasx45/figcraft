@@ -195,7 +195,7 @@ fn watch(app: &mut FigApp) {
         }
         return;
     }
-    if st.ask.is_some() || app.ui.confirm_close || app.ui.confirm_close_tab.is_some() {
+    if st.ask.is_some() || app.ui.confirm_close || app.ui.close_tab.is_some() {
         return;
     }
     let Some((_, owner)) = st.owner.clone() else { return };
@@ -491,7 +491,7 @@ fn glide(app: &mut FigApp, ctx: &egui::Context) {
 // ⌘N in the Timeline
 
 fn new_comp_id() -> egui::Id {
-    egui::Id::new("figcraft-ec-timeline-new-comp")
+    egui::Id::unique("figcraft-ec-timeline-new-comp")
 }
 
 /// `EcHost::invoke`: EffectCraft's New Composition (`comp.new` without a size, ⌘N) opens its
@@ -620,7 +620,7 @@ pub(crate) fn resolution_chips(app: &mut FigApp, ctx: &egui::Context) {
     let t = effectcraft_ui_egui::theme::Tokens::for_kind(effectcraft_ui_egui::theme::ThemeKind::Dark);
     let mut picked: Option<(NodeId, Resolution)> = None;
     for (id, rect, res, scale) in chips {
-        let aid = egui::Id::new(("effectcraft-card-res", id));
+        let aid = egui::Id::unique(("effectcraft-card-res", id));
         egui::Area::new(aid).order(egui::Order::Middle).fixed_pos(rect.min).constrain(false).movable(false).show(ctx, |ui| {
             let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 effectcraft_ui_egui::panels::viewer_tools::resolution_chip(ui, rect, res, scale, &t, aid.with("chip"))

@@ -132,7 +132,7 @@ pub(crate) fn card_tools(app: &mut FigApp, ctx: &egui::Context, p: &mut Panel) {
     }
     if !tools_on {
         // The tools sit out: only what was turned on (guides, grids) stays on the card.
-        let id = egui::Id::new("effectcraft_card_overlays");
+        let id = egui::Id::unique("effectcraft_card_overlays");
         egui::Area::new(id).order(egui::Order::Middle).fixed_pos(pic.min).constrain(false).movable(false).interactable(false).show(ctx, |ui| {
             ui.set_clip_rect(clip);
             let host = &mut p.host;
@@ -146,8 +146,8 @@ pub(crate) fn card_tools(app: &mut FigApp, ctx: &egui::Context, p: &mut Panel) {
         view_tool(app, ctx, p, pic, clip);
         return;
     }
-    let opts = vh::Options { id: egui::Id::new(("effectcraft-card-tools", p.card)), space_pan: app.canvas.space_pan };
-    let id = egui::Id::new("effectcraft_card_tools");
+    let opts = vh::Options { id: egui::Id::unique(("effectcraft-card-tools", p.card)), space_pan: app.canvas.space_pan };
+    let id = egui::Id::unique("effectcraft_card_tools");
     let mut frame = vh::Frame::default();
     // Over the canvas (Middle): what the tools take never reaches it. The area itself senses
     // nothing, so where they take nothing the canvas still gets the pointer.
@@ -190,7 +190,7 @@ pub(crate) fn double_click(app: &mut FigApp, ctx: &egui::Context, card: NodeId, 
 pub(crate) fn tool_row(ui: &mut egui::Ui, host: &mut EcHost) {
     let (r, _) = ui.allocate_exact_size(vec2(tb::width(SLOT), SLOT), egui::Sense::hover());
     let works: &dyn Fn(Tool) -> bool = &card_can;
-    let opts = tb::Options { side: SLOT, id_scope: Some(egui::Id::new("effectcraft-card-tool-row")), works: Some(works), elsewhere: ELSEWHERE };
+    let opts = tb::Options { side: SLOT, id_scope: Some(egui::Id::unique("effectcraft-card-tool-row")), works: Some(works), elsewhere: ELSEWHERE };
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tb::slots(host, ui, r.min.x, r.center().y, &opts)));
     if ran.is_err() {
         log::warn!("EffectCraft tool row: an internal error");
@@ -259,15 +259,17 @@ pub(crate) fn zoom_about(view: (f64, f64, f64), at: (f64, f64), factor: f64) -> 
 /// canvas, a Zoom click zooms it in about the click (Alt: out).
 fn view_tool(app: &mut FigApp, ctx: &egui::Context, p: &mut Panel, pic: Rect, clip: Rect) {
     let tool = p.host.ui().tool;
-    let id = egui::Id::new(("effectcraft-card-view-tool", p.card));
+    let id = egui::Id::unique(("effectcraft-card-view-tool", p.card));
     let mut resp = None;
-    egui::Area::new(egui::Id::new("effectcraft_card_view_tool")).order(egui::Order::Middle).fixed_pos(pic.min).constrain(false).movable(false).show(
-        ctx,
-        |ui| {
+    egui::Area::new(egui::Id::unique("effectcraft_card_view_tool"))
+        .order(egui::Order::Middle)
+        .fixed_pos(pic.min)
+        .constrain(false)
+        .movable(false)
+        .show(ctx, |ui| {
             ui.set_clip_rect(clip);
             resp = Some(ui.interact(pic, id, egui::Sense::click_and_drag()));
-        },
-    );
+        });
     let Some(resp) = resp else { return };
     let Ok(ds) = app.session.ds() else { return };
     let view = (ds.view.cx, ds.view.cy, ds.view.zoom);
