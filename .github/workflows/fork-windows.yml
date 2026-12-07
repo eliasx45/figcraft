@@ -1,0 +1,238 @@
+name: Fork Windows build
+
+# Builds the fork's main for Windows x64 on every push that changes the app, tests it through the
+# real launcher (scripts/fork/windows/launcher.ps1: never-older rule, install from the build,
+# shortcuts, launch with the remote control on), then publishes it to the rolling `fork-windows`
+# release that the launcher on a partner's PC downloads. Unsigned. Fork-only; modelled on the
+# OpenBot fork's workflow of the same name.
+# Never older: it publishes only a commit equal to or descending from the one already published
+# (an out-of-order or re-run build, or a manual run of an old commit, is built but not published),
+# and the zip carries its commit (fork-commit.txt) for the launcher's own check.
+#
+# The build is upstream's Windows release build (craft-common-actions release.yml `windows` job and
+# packaging/windows/package.ps1: static CRT, embedded icon and version, craft-fonts), without the
+# MSI and signing, and with app.sh's `local` profile settings (no LTO, 16 codegen units) for speed.
+# The `effectcraft-inproc` feature stays off (it does not build yet); EffectCraft is still checked
+# out next to FigCraft because the workspace members crates/ec-inproc and crates/embed name
+# ../effectcraft by path, and cargo loads every member.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - "plan/**"
+      - "log/**"
+  workflow_dispatch:
+
+concurrency:
+  group: fork-windows
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    if: github.repository == 'eliasx45/figcraft'
+    runs-on: windows-2025
+    timeout-minutes: 150
+    defaults:
+      run:
+        working-directory: figcraft
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      RUST_BACKTRACE: 1
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: figcraft
+          persist-credentials: false
+
+      # crates/ec-inproc and crates/embed: path = "../../../effectcraft/..." (next to figcraft).
+      - name: Check out EffectCraft next to it
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: eliasx45/effectcraft
+          ref: main
+          path: effectcraft
+          persist-credentials: false
+
+      - name: Test the launcher's never-older rule
+        shell: powershell
+        run: |
+          & powershell -NoProfile -ExecutionPolicy Bypass -File scripts/fork/windows/launcher.test.ps1
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      # The fonts upstream's release embeds (release.yml craft-fonts-ref).
+      - name: Check out craft-fonts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: storytold/craft-fonts
+          ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+          path: craft-fonts
+          persist-credentials: false
+
+      - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: fork-windows-x64
+          workspaces: figcraft -> target
+          cache-on-failure: true
+
+      # package.ps1's build: stable channel, static CRT, icon and VERSIONINFO required.
+      - name: Build FigCraft
+        shell: pwsh
+        env:
+          FIGCRAFT_BUILD_CHANNEL: stable
+          FIGCRAFT_BUILD_SHA: ${{ github.sha }}
+          FIGCRAFT_REQUIRE_WINRES: "1"
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+          CRAFT_FONTS_REQUIRED: "1"
+        run: |
+          $env:FIGCRAFT_BUILD_DATE = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd')
+          cargo build --release --locked -p figcraft --target $env:TARGET
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage release files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = "target/$env:TARGET/release/figcraft.exe"
+          # package.ps1's check: x64 (0x8664), GUI subsystem (2).
+          $bytes = [System.IO.File]::ReadAllBytes($exe)
+          $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+          $machine = [BitConverter]::ToUInt16($bytes, $pe + 4); $subsystem = [BitConverter]::ToUInt16($bytes, $pe + 0x5C)
+          if ($machine -ne 0x8664 -or $subsystem -ne 2) { throw "figcraft.exe: machine 0x$('{0:X}' -f $machine), subsystem $subsystem" }
+          $version = (& $exe --version | Out-String).Trim()
+          Write-Host "figcraft.exe --version: $version"
+          if ($version -notmatch '^FigCraft ') { throw "unexpected --version output '$version'" }
+          $stage = "fork-stage"
+          New-Item -ItemType Directory -Force $stage, fork-release | Out-Null
+          Copy-Item $exe, NOTICE, LICENSE-MIT, LICENSE-APACHE $stage
+          Set-Content -LiteralPath "$stage/fork-commit.txt" -Value $env:GITHUB_SHA -NoNewline
+          7z a -tzip -mx=5 fork-release/FigCraft-fork-win-x64.zip "./$stage/*"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item scripts/fork/windows/launcher.ps1 fork-release/
+          Set-Content -LiteralPath fork-release/commit.txt -Value $env:GITHUB_SHA -NoNewline
+          if ((Get-Content -Raw -LiteralPath fork-release/commit.txt) -ne $env:GITHUB_SHA) { throw "commit.txt not written" }
+          Get-ChildItem fork-release | Format-Table Name, Length
+
+      # The launcher a partner runs, from the staged files: install, shortcuts, no second install.
+      - name: Install through the launcher
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          & powershell -NoProfile -ExecutionPolicy Bypass -File scripts/fork/windows/launcher.ps1 -Install -NoLaunch -Quiet -Source "$PWD\fork-release"
+          if ($LASTEXITCODE -ne 0) { Get-Content "$env:LOCALAPPDATA\FigCraftFork\launcher.log"; exit 1 }
+          Get-Content "$env:LOCALAPPDATA\FigCraftFork\launcher.log"
+          $root = "$env:LOCALAPPDATA\FigCraftFork"
+          if ((Get-Content -Raw "$root\installed-commit") -ne $env:GITHUB_SHA) { throw "installed-commit differs" }
+          if (-not (Test-Path "$root\app\figcraft.exe")) { throw "no figcraft.exe" }
+          foreach ($folder in @("Programs", "Desktop")) {
+            $lnk = Join-Path ([Environment]::GetFolderPath($folder)) "FigCraft.lnk"
+            if (-not (Test-Path $lnk)) { throw "no $folder shortcut" }
+          }
+          # A second run with the same commit must not download or touch the install.
+          $before = (Get-Item "$root\app").CreationTimeUtc
+          & powershell -NoProfile -ExecutionPolicy Bypass -File "$root\launcher.ps1" -NoLaunch -Quiet -Source "$PWD\fork-release"
+          if ($LASTEXITCODE -ne 0) { throw "second run failed" }
+          if ((Get-Item "$root\app").CreationTimeUtc -ne $before) { throw "second run reinstalled" }
+          & powershell -NoProfile -ExecutionPolicy Bypass -File "$root\launcher.ps1" -DryRun -Source "$PWD\fork-release"
+
+      # The installed copy, opened by the launcher: it must stay up with its control port on 7979.
+      - name: Launch check on the installed copy
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $root = "$env:LOCALAPPDATA\FigCraftFork"
+          & powershell -NoProfile -ExecutionPolicy Bypass -File "$root\launcher.ps1" -Quiet -Source "$PWD\fork-release"
+          if ($LASTEXITCODE -ne 0) { Get-Content "$root\launcher.log"; exit 1 }
+          Start-Sleep -Seconds 20
+          $running = @(Get-Process -Name figcraft -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$root\app\*" })
+          Write-Host "FigCraft processes from the install: $($running.Count) (window '$($running | ForEach-Object { $_.MainWindowTitle })')"
+          $port = $false
+          try { $t = New-Object System.Net.Sockets.TcpClient; $t.Connect("127.0.0.1", 7979); $t.Close(); $port = $true } catch {}
+          Write-Host "control port 7979 open: $port"
+          $running | Stop-Process -Force
+          if ($running.Count -eq 0) { throw "FigCraft did not start from $root\app" }
+          if (-not $port) { throw "FigCraft's control port 7979 is not open" }
+
+      # Never older: compare the published commit.txt with this run's commit (GitHub compare API).
+      # To publish an older build on purpose, delete the commit.txt asset first.
+      - name: Check the published build is not newer
+        id: order
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $sha = $env:GITHUB_SHA
+          $status = "first"
+          $published = ""
+          $assets = @(gh release view fork-windows --repo $env:GITHUB_REPOSITORY --json assets --jq '.assets[].name' 2>$null)
+          if ($LASTEXITCODE -eq 0 -and ($assets -contains "commit.txt")) {
+            $published = (gh release download fork-windows --repo $env:GITHUB_REPOSITORY --pattern commit.txt --output - | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or $published -notmatch '^[0-9a-f]{40}$') { throw "cannot read the published commit.txt ('$published')" }
+            if ($published -eq $sha) { $status = "identical" } else {
+              $status = gh api "repos/${env:GITHUB_REPOSITORY}/compare/${published}...${sha}?per_page=1&page=2" --jq .status
+              if ($LASTEXITCODE -ne 0) { throw "GitHub compare ${published}...${sha} failed" }
+            }
+          }
+          Write-Host "published ${published}, this run ${sha}: ${status}"
+          if (@("first", "identical", "ahead") -contains $status) {
+            "publish=true" >> $env:GITHUB_OUTPUT
+          } else {
+            Write-Host "::warning::Not published: ${sha} is ${status} from the published ${published}."
+            "publish=false" >> $env:GITHUB_OUTPUT
+          }
+          exit 0
+
+      # commit.txt last: a launcher sees the new commit only once its zip is up.
+      - name: Publish to the fork-windows release
+        if: steps.order.outputs.publish == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $install = "irm https://raw.githubusercontent.com/eliasx45/figcraft/main/scripts/fork/windows/install.ps1 | iex"
+          gh release view fork-windows --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create fork-windows --repo $env:GITHUB_REPOSITORY --prerelease --target $env:GITHUB_SHA --title "FigCraft fork for Windows (latest main)" --notes "Built from main on every push. Install: $install"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          gh release upload fork-windows fork-release/FigCraft-fork-win-x64.zip fork-release/launcher.ps1 --clobber --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release upload fork-windows fork-release/commit.txt --clobber --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release edit fork-windows --repo $env:GITHUB_REPOSITORY --notes "Built from main ${env:GITHUB_SHA} (commit.txt; the zip's fork-commit.txt). Install: $install"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # What the partner runs, against the release just published: install.ps1 from this checkout
+      # (it fetches launcher.ps1 and the zip over HTTPS), then FigCraft opens; the step checks it
+      # runs from the installed copy and quits it.
+      - name: End-to-end install from the published release
+        if: steps.order.outputs.publish == 'true'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $root = "$env:LOCALAPPDATA\FigCraftFork"
+          Remove-Item -Recurse -Force $root
+          Get-Content -Raw scripts/fork/windows/install.ps1 | Invoke-Expression
+          Get-Content "$root\launcher.log"
+          if ((Get-Content -Raw "$root\installed-commit") -ne $env:GITHUB_SHA) { throw "installed-commit differs" }
+          Start-Sleep -Seconds 20
+          $running = @(Get-Process -Name figcraft -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$root\app\*" })
+          Write-Host "FigCraft processes from the install: $($running.Count)"
+          if ($running.Count -eq 0) { throw "FigCraft did not start from $root\app" }
+          $running | Stop-Process -Force
